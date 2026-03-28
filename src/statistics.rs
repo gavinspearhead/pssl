@@ -1,5 +1,5 @@
 use crate::rank::Rank;
-use crate::util::ordered_map;
+use crate::util::ordered_map_value;
 use serde::{Deserialize, Serialize};
 use serde_json;
 
@@ -29,25 +29,25 @@ pub struct Statistics {
     pub tcp: u128,
     pub udp: u128,
     pub sctp: u128,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub alpns: HashMap<String, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub curves: HashMap<TlsSupportedGroup, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub client_pk_curves: HashMap<TlsSupportedGroup, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub client_curves: HashMap<TlsSupportedGroup, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub ciphers: HashMap<TlsCipherSuite, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub client_ciphers: HashMap<TlsCipherSuite, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub tls_versions: HashMap<u16, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub client_tls_versions: HashMap<u16, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub signature_algorithms: HashMap<TlsSignatureScheme, u128>,
-    #[serde(serialize_with = "ordered_map")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub client_signature_algorithms: HashMap<TlsSignatureScheme, u128>,
 
     //#[serde(deserialize_with = "deserialize_ignore_any")]

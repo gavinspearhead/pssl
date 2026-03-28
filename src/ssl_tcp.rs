@@ -1,8 +1,9 @@
 use crate::config::Config;
-use crate::errors::{ParseErrorType, Parse_error};
-use crate::packet_info::{Packet_Info_List, Packet_info, Transport_Protocol};
+use crate::errors::{ParseErrorType, ParseError};
+use crate::packet_info::{PacketInfo, PacketInfoList};
 use crate::ssl_helper::{ssl_parse_slice, ssl_read_u16, ssl_read_u32, ssl_read_u8};
 use crate::ssl_tls::parse_ssl;
+use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
 use crate::TLS_Protocol;
 use chrono::{DateTime, Utc};
@@ -11,17 +12,22 @@ use std::error::Error;
 use std::net::IpAddr;
 use tracing::debug;
 
-const SYN_FLAG: u16 = 2;
-const FIN_FLAG: u16 = 1;
-const RESET_FLAG: u16 = 4;
+const FIN_FLAG: u8 = 1;
+const SYN_FLAG: u8 = 2;
+const RESET_FLAG: u8 = 4;
+const PSH_FLAG: u8 = 8;
+const ACK_FLAG: u8 = 16;
+const URG_FLAG: u8 = 32;
+const ECE_FLAG: u8 = 64;
+const CWR_FLAG: u8 = 128;
 
 const TCP_MIN_PACKET_LEN: usize = 20;
 const TCP_MAX_HEADER_LEN: usize = 60;
-const MAX_SERVER_TLS_BYTES: usize = 128 * 1024;
+const MAX_TLS_STREAM_BYTES: usize = 128 * 1024;
 
 pub(crate) fn parse_tcp(
     packet: &[u8],
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     ts: DateTime<Utc>,
     source_ip: &IpAddr,
@@ -29,7 +35,7 @@ pub(crate) fn parse_tcp(
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     if packet.len() < TCP_MIN_PACKET_LEN {
-        return Err(Parse_error::new(ParseErrorType::Invalid_TCP_Header, "LEN < 20").into());
+        return Err(ParseError::new(ParseErrorType::Invalid_TCP_Header, "LEN < 20").into());
     }
 
     let src_port = ssl_read_u16(packet, 0)?;
@@ -39,16 +45,24 @@ pub(crate) fn parse_tcp(
     // Header length is the high 4 bits of byte 12, multiplied by 4
     let header_len = (ssl_read_u8(packet, 12)? >> 4) as usize * 4;
     if header_len < TCP_MIN_PACKET_LEN {
-        return Err(Parse_error::new(ParseErrorType::Invalid_TCP_Header, "header length < 20").into());
+        return Err(
+            ParseError::new(ParseErrorType::Invalid_TCP_Header, "header length < 20").into(),
+        );
     }
     if header_len > TCP_MAX_HEADER_LEN {
-        return Err(Parse_error::new(ParseErrorType::Invalid_TCP_Header, "header length > 60").into());
+        return Err(
+            ParseError::new(ParseErrorType::Invalid_TCP_Header, "header length > 60").into(),
+        );
     }
 
     if packet.len() < header_len {
-        return Err(Parse_error::new(ParseErrorType::Invalid_TCP_Header, "header length > packet length").into());
+        return Err(ParseError::new(
+            ParseErrorType::Invalid_TCP_Header,
+            "header length > packet length",
+        )
+        .into());
     }
-    let flags = ssl_read_u16(packet, 12)? & 0x01ff;
+    let flags = ssl_read_u8(packet, 13)?;
 
     if flags & SYN_FLAG != 0 {
         return handle_syn_packet(
@@ -60,6 +74,7 @@ pub(crate) fn parse_tcp(
             dst_port,
             source_ip,
             dest_ip,
+            flags & ACK_FLAG == ACK_FLAG
         );
     }
 
@@ -106,7 +121,7 @@ pub(crate) fn parse_tcp(
 }
 
 fn handle_syn_packet(
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     ts: DateTime<Utc>,
     seqnr: u32,
@@ -114,11 +129,12 @@ fn handle_syn_packet(
     dp: u16,
     source_ip: &IpAddr,
     dest_ip: &IpAddr,
+    ack_flag: bool,
 ) -> Result<(), Box<dyn Error>> {
     let (client_ip, server_ip, client_port, server_port, is_server_msg) =
-        if config.tls_ports.contains(&dp) {
+        if config.tls_ports.contains(&dp) && ack_flag {
             (source_ip, dest_ip, sp, dp, false)
-        } else if config.tls_ports.contains(&sp) {
+        } else if config.tls_ports.contains(&sp) && !ack_flag {
             (dest_ip, source_ip, dp, sp, true)
         } else {
             return Ok(());
@@ -127,27 +143,27 @@ fn handle_syn_packet(
         .packets
         .entry((*client_ip, *server_ip, client_port, server_port))
         .or_insert_with(|| {
-            Packet_info::new(
+            PacketInfo::new(
                 ts,
                 client_port,
                 server_port,
                 *client_ip,
                 *server_ip,
                 TLS_Protocol::TLS,
-                Transport_Protocol::Tcp,
+                TransportProtocol::Tcp,
             )
         });
 
-    if is_server_msg && packet_info.tls_server.initial_seqnr == None {
-        packet_info.tls_server.initial_seqnr = Some(seqnr + 1);
-    } else if packet_info.tls_client.initial_seqnr == None && !is_server_msg {
-        packet_info.tls_client.initial_seqnr = Some(seqnr + 1);
+    if is_server_msg && packet_info.tls_server.initial_seqnr.is_none() {
+        packet_info.tls_server.initial_seqnr = Some(seqnr.wrapping_add(1));
+    } else if packet_info.tls_client.initial_seqnr.is_none() && !is_server_msg {
+        packet_info.tls_client.initial_seqnr = Some(seqnr.wrapping_add(1));
     }
     Ok(())
 }
 
 fn handle_fin_packet(
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     sp: u16,
     dp: u16,
@@ -170,9 +186,9 @@ fn handle_fin_packet(
     Ok(())
 }
 
-fn finalize_client(p: &mut Packet_info, statistics: &mut Statistics) -> Result<(), Box<dyn Error>> {
+fn finalize_client(p: &mut PacketInfo, statistics: &mut Statistics) -> Result<(), Box<dyn Error>> {
     if !p.tls_client.done && !p.tls_client.data.is_empty() {
-        let rv = parse_ssl( true, p, statistics);
+        let rv = parse_ssl(true, p, statistics);
         if rv.is_err() {
             if p.tls_client.packet_count_limit > 25 {
                 return rv;
@@ -182,13 +198,15 @@ fn finalize_client(p: &mut Packet_info, statistics: &mut Statistics) -> Result<(
         }
 
         p.tls_client.data.clear();
+        p.tls_client.data.shrink_to_fit();
+
     }
     p.tls_client.initial_seqnr = None;
     p.tls_client.done = true;
     Ok(())
 }
 
-fn finalize_server(p: &mut Packet_info, statistics: &mut Statistics) -> Result<(), Box<dyn Error>> {
+fn finalize_server(p: &mut PacketInfo, statistics: &mut Statistics) -> Result<(), Box<dyn Error>> {
     if !p.tls_server.done && !p.tls_server.data.is_empty() {
         //let server_data = p.tls_server.data.clone();
         let rv = parse_ssl(false, p, statistics);
@@ -200,6 +218,7 @@ fn finalize_server(p: &mut Packet_info, statistics: &mut Statistics) -> Result<(
             return Ok(());
         }
         p.tls_server.data.clear();
+        p.tls_server.data.shrink_to_fit();
     }
     p.tls_server.initial_seqnr = None;
     p.tls_server.done = true;
@@ -207,7 +226,7 @@ fn finalize_server(p: &mut Packet_info, statistics: &mut Statistics) -> Result<(
 }
 
 fn handle_server_data(
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     seqnr: u32,
     data: &[u8],
     sp: u16,
@@ -227,7 +246,7 @@ fn handle_server_data(
     };
 
     let offset = seqnr.wrapping_sub(initial_seqnr) as usize;
-    if offset.saturating_add(data.len()) > MAX_SERVER_TLS_BYTES {
+    if offset.saturating_add(data.len()) > MAX_TLS_STREAM_BYTES {
         debug!("TLS packet too large: {} bytes", data.len());
         return Ok(());
     }
@@ -248,7 +267,7 @@ fn handle_server_data(
 }
 
 fn handle_client_data(
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     seqnr: u32,
     data: &[u8],
     sp: u16,
@@ -272,7 +291,7 @@ fn handle_client_data(
 
     let offset = seqnr.wrapping_sub(initial_seqnr) as usize;
 
-    if offset.saturating_add(data.len()) > MAX_SERVER_TLS_BYTES {
+    if offset.saturating_add(data.len()) > MAX_TLS_STREAM_BYTES {
         debug!("TLS packet too large: {} bytes", data.len());
         return Ok(());
     }
@@ -281,7 +300,7 @@ fn handle_client_data(
     if client_data.len() < end_index {
         client.data.resize(end_index, 0);
     }
-    client.data[offset..offset + data.len()].copy_from_slice(data);
+    client.data[offset..end_index].copy_from_slice(data);
     client.packet_count += 1;
 
     if client.packet_count >= client.packet_count_limit {

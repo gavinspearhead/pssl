@@ -1,8 +1,11 @@
 use chrono::{DateTime, Utc};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use pcap::Linktype;
 
-pub(crate) type QueuedPacket = Option<(Vec<u8>, DateTime<Utc>)>;
+pub(crate) type QueuedPacket = Option<(Vec<u8>, DateTime<Utc>, Linktype)>;
+
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Packet_Queue {
     queue: Arc<Mutex<VecDeque<QueuedPacket>>>,

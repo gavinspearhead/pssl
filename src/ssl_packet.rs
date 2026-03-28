@@ -2,12 +2,13 @@ use crate::config::Config;
 use crate::errors::ParseErrorType::{
     Invalid_Eth_Type, Invalid_IP_Version, Invalid_IPv4_Header, Invalid_TLS_Packet,
 };
-use crate::errors::{ParseErrorType, Parse_error};
-use crate::packet_info::{Packet_Info_List, Transport_Protocol};
+use crate::errors::{ParseErrorType, ParseError};
+use crate::packet_info::PacketInfoList;
 use crate::ssl_dtls::parse_dtls;
 use crate::ssl_helper::{ssl_parse_slice_mut, ssl_read_u16};
 use crate::ssl_quic::parse_quic;
 use crate::ssl_tcp::parse_tcp;
+use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
 pub use crate::tls_groups::TlsSupportedGroup;
 use chrono::{DateTime, Utc};
@@ -21,7 +22,7 @@ const IPV6_MIN_PACKET_LEN: usize = 40;
 
 fn parse_udp(
     packet: &mut [u8],
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     ts: DateTime<Utc>,
     source_ip: &IpAddr,
@@ -29,7 +30,7 @@ fn parse_udp(
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     if packet.len() < UDP_MIN_PACKET_LEN {
-        return Err(Parse_error::new(ParseErrorType::Invalid_UDP_Header, "packet len < 8").into());
+        return Err(ParseError::new(ParseErrorType::Invalid_UDP_Header, "packet len < 8").into());
     }
     let sp = ssl_read_u16(packet, 0)?;
     let dp = ssl_read_u16(packet, 2)?;
@@ -53,7 +54,7 @@ fn parse_udp(
             sp,
             dp,
             statistics,
-            Transport_Protocol::Udp,
+            TransportProtocol::Udp,
         )
     } else if (config.dtls_ports.contains(&dp) || config.dtls_ports.contains(&sp)) && config.dtls {
         let data = ssl_parse_slice_mut(packet, UDP_MIN_PACKET_LEN..)?;
@@ -68,25 +69,25 @@ fn parse_udp(
             dp,
             statistics,
             config,
-            Transport_Protocol::Udp,
+            TransportProtocol::Udp,
         )?;
         Ok(())
     } else {
-        Err(Parse_error::new(Invalid_TLS_Packet, &format!("UDP {dp} {sp}")).into())
+        Err(ParseError::new(Invalid_TLS_Packet, &format!("UDP {dp} {sp}")).into())
     }
 }
 
 fn parse_ip_data(
     packet: &mut [u8],
     protocol: u8,
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     ts: DateTime<Utc>,
     source_ip: &IpAddr,
     dest_ip: &IpAddr,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
-    if protocol == 6 && config.tls {
+    if protocol == TransportProtocol::Tcp.as_u8() && config.tls {
         // TCP
         parse_tcp(
             packet,
@@ -97,7 +98,7 @@ fn parse_ip_data(
             dest_ip,
             statistics,
         )
-    } else if protocol == 17 {
+    } else if protocol == TransportProtocol::Udp.as_u8() {
         //  UDP
         parse_udp(
             packet,
@@ -108,7 +109,7 @@ fn parse_ip_data(
             dest_ip,
             statistics,
         )
-    } else if protocol == 132 {
+    } else if protocol == TransportProtocol::Sctp.as_u8() {
         // sctp TODO
         Ok(())
     } else {
@@ -116,23 +117,23 @@ fn parse_ip_data(
     }
 }
 
-fn parse_ipv4(
+pub(crate) fn parse_ipv4(
     packet: &mut [u8],
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     ts: DateTime<Utc>,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     if packet.len() < IPV4_MIN_PACKET_LEN {
-        return Err(Parse_error::new(Invalid_IPv4_Header, "packet size").into());
+        return Err(ParseError::new(Invalid_IPv4_Header, "packet size").into());
     }
     if packet[0] >> 4 != 4 {
-        return Err(Parse_error::new(Invalid_IP_Version, &format!("{:x}", &packet[0] >> 4)).into());
+        return Err(ParseError::new(Invalid_IP_Version, &format!("{:x}", &packet[0] >> 4)).into());
     }
-    let ihl: usize = ((u16::from(packet[0] & 0xf)) * 4) as usize;
+    let ihl = ((u16::from(packet[0] & 0xf)) * 4) as usize;
     let src = Ipv4Addr::from(<[u8; 4]>::try_from(&packet[12..16])?);
     let dst = Ipv4Addr::from(<[u8; 4]>::try_from(&packet[16..20])?);
-    let len: usize = ssl_read_u16(packet, 2)? as usize - ihl;
+    let len = ssl_read_u16(packet, 2)? as usize - ihl;
     let next_header = packet[9];
     let dest_ip = IpAddr::V4(dst);
     let source_ip = IpAddr::V4(src);
@@ -152,7 +153,7 @@ fn parse_ipv4(
 fn parse_tunneling(
     packet: &mut [u8],
     next_header: u8,
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     ts: DateTime<Utc>,
     source_ip: &IpAddr,
@@ -162,7 +163,7 @@ fn parse_tunneling(
     if next_header == 4 || next_header == 41 {
         // IPIP
         if packet.len() < IPV4_MIN_PACKET_LEN {
-            return Err(Parse_error::new(
+            return Err(ParseError::new(
                 ParseErrorType::Packet_Too_Small,
                 &format!("packet len {}", packet.len()),
             )
@@ -175,7 +176,7 @@ fn parse_tunneling(
         } else if ip_ver == 6 {
             parse_ipv6(packet, packet_info_list, config, ts, statistics)
         } else {
-            Err(Parse_error::new(Invalid_IP_Version, &format!("ip version {ip_ver}")).into())
+            Err(ParseError::new(Invalid_IP_Version, &format!("ip version {ip_ver}")).into())
         }
     } else {
         parse_ip_data(
@@ -191,23 +192,23 @@ fn parse_tunneling(
     }
 }
 
-fn parse_ipv6(
+pub(crate) fn parse_ipv6(
     packet: &mut [u8],
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     //tcp_list: &Arc<Mutex<TCP_Connections>>,
     config: &Config,
     ts: DateTime<Utc>,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     if packet.len() < IPV6_MIN_PACKET_LEN {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             ParseErrorType::Invalid_IPv6_Header,
             &format!("packet len {}", packet.len()),
         )
         .into());
     }
     if packet[0] >> 4 != 6 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_IP_Version,
             &format!("ip version {}", &packet[0] >> 4),
         )
@@ -232,7 +233,7 @@ fn parse_ipv6(
 
 pub(crate) fn parse_eth(
     packet: &mut [u8],
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     config: &Config,
     ts: DateTime<Utc>,
     statistics: &mut Statistics,
@@ -264,6 +265,6 @@ pub(crate) fn parse_eth(
             statistics,
         )
     } else {
-        Err(Parse_error::new(Invalid_Eth_Type, &format!("Ethertype {eth_type_field}")).into())
+        Err(ParseError::new(Invalid_Eth_Type, &format!("Ethertype {eth_type_field}")).into())
     }
 }

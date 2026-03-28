@@ -1,5 +1,19 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+
+use serde::{Deserialize, Serialize};
+use strum_macros::{EnumIter, EnumString, FromRepr, IntoStaticStr};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, EnumIter,
+    EnumString,
+    FromRepr,
+    IntoStaticStr,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize)]
+
+#[repr(u8)]
 pub enum TlsRecordContentType {
+    #[default]
     ChangeCipherSpec,
     Alert,
     Handshake,

@@ -1,35 +1,35 @@
 use crate::errors::ParseErrorType::Invalid_TLS_Packet;
-use crate::errors::Parse_error;
+use crate::errors::ParseError;
 use crate::ja4::{
     compute_ja3_client_fingerprint, compute_ja3_server_fingerprint, compute_ja4_client_fingerprint,
     compute_ja4_server_fingerprint,
 };
-use crate::packet_info::Packet_info;
+use crate::packet_info::PacketInfo;
 use crate::ssl_helper::{
     is_grease, parse_ssl_str, ssl_parse_slice, ssl_read_u16, ssl_read_u24, ssl_read_u8,
 };
 use crate::statistics::Statistics;
 use crate::tls_cipher_suites::TlsCipherSuite;
+use crate::tls_content_type::TlsRecordContentType;
 use crate::tls_extension_types::TlsExtensionType;
 use crate::tls_extension_types::TlsExtensionTypeValue::{
     ApplicationLayerProtocolNegotiation, EcPointFormats, KeyShare, ServerNameIndication,
     SignatureAlgorithms, SupportedGroups, SupportedVersions,
 };
 pub use crate::tls_groups::TlsSupportedGroup;
+use crate::tls_handshake_types::TlsHandshakeType;
 use crate::tls_signature_hash_algorithms::TlsSignatureScheme;
 use std::error::Error;
 use tracing::debug;
-use crate::tls_content_type::TlsRecordContentType;
-use crate::tls_handshake_types::TlsHandshakeType;
 
 fn parse_sni_extension(data: &[u8], tls_data: &mut TlsExtensionData) -> Result<(), Box<dyn Error>> {
     let mut cursor = 2;
-    let list_len = ssl_read_u16(data, 0)? as usize;
+    let list_len = usize::from(ssl_read_u16(data, 0)?);
     let end = 2 + list_len;
 
     while cursor + 3 <= end {
         let sni_type = ssl_read_u8(data, cursor)?;
-        let sni_len = ssl_read_u16(data, cursor + 1)? as usize;
+        let sni_len = usize::from(ssl_read_u16(data, cursor + 1)?);
         cursor += 3;
 
         if sni_type == 0 {
@@ -52,14 +52,14 @@ fn parse_supported_groups_extension(
 ) -> Result<(), Box<dyn Error>> {
     let groups_len = ssl_read_u16(data, 0)?;
     if groups_len % 2 != 0 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("group length not even {groups_len}"),
         )
         .into());
     }
     if 2 + groups_len as usize > data.len() {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("group length too long {groups_len}"),
         )
@@ -89,9 +89,9 @@ fn parse_signature_algorithms_extension(
     tls_data: &mut TlsExtensionData,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
-    let sigs_len = ssl_read_u16(data, 0)?;
+    let sigs_len = ssl_read_u16(data, 0)? as usize;
     if sigs_len % 2 != 0 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("signature length not even {sigs_len}"),
         )
@@ -99,8 +99,8 @@ fn parse_signature_algorithms_extension(
     }
     let mut sig_offset = 2;
     let sigs_count = sigs_len / 2;
-    if 2 + sigs_len as usize > data.len() {
-        return Err(Parse_error::new(
+    if 2 + sigs_len > data.len() {
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Sigs length too long {sigs_len}"),
         )
@@ -146,7 +146,7 @@ fn parse_key_share_extension(
         let mut gr_offset = 2;
         while gr_offset < 2 + key_share_len {
             let group = ssl_read_u16(data, gr_offset)?;
-            let key_len = ssl_read_u16(data, gr_offset + 2)?;
+            let key_len = ssl_read_u16(data, gr_offset + 2)? as usize;
             gr_offset += 4;
             *statistics
                 .client_pk_curves
@@ -154,17 +154,14 @@ fn parse_key_share_extension(
                 .or_insert(0) += 1;
             //debug!("client group: {}", group);
             if !is_grease(group) && tls_data.key.is_empty() {
-                tls_data.key = Vec::from(ssl_parse_slice(
-                    data,
-                    gr_offset..gr_offset + key_len as usize,
-                )?);
+                tls_data.key = Vec::from(ssl_parse_slice(data, gr_offset..gr_offset + key_len)?);
             }
-            gr_offset += key_len as usize;
+            gr_offset += key_len;
         }
     } else {
         let group = ssl_read_u16(data, 0)?;
-        let key_len = ssl_read_u16(data, 2)?;
-        tls_data.key = ssl_parse_slice(data, 4..4 + key_len as usize)?.to_vec();
+        let key_len = ssl_read_u16(data, 2)? as usize;
+        tls_data.key = ssl_parse_slice(data, 4..4 + key_len)?.to_vec();
         tls_data.group_list.push(group);
         *statistics
             .curves
@@ -179,19 +176,16 @@ fn parse_alpn_extension(
     tls_data: &mut TlsExtensionData,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
-    let alpn_len = ssl_read_u16(data, 0)?;
+    let alpn_len = ssl_read_u16(data, 0)? as usize;
     let mut gr_offset = 2;
-    while gr_offset < 2 + alpn_len as usize {
-        let str_len = ssl_read_u8(data, gr_offset)?;
+    while gr_offset < 2 + alpn_len {
+        let str_len = ssl_read_u8(data, gr_offset)? as usize;
         if str_len == 0 {
-            return Err(Parse_error::new(Invalid_TLS_Packet, "str_len is 0").into());
+            return Err(ParseError::new(Invalid_TLS_Packet, "str_len is 0").into());
         }
         gr_offset += 1;
-        let alpn = parse_ssl_str(ssl_parse_slice(
-            data,
-            gr_offset..str_len as usize + gr_offset,
-        )?)?;
-        gr_offset += str_len as usize;
+        let alpn = parse_ssl_str(ssl_parse_slice(data, gr_offset..str_len + gr_offset)?)?;
+        gr_offset += str_len;
         *statistics.alpns.entry(alpn.clone()).or_insert(0) += 1;
         tls_data.alpn_list.push(alpn);
     }
@@ -211,7 +205,7 @@ fn parse_supported_versions_extension(
     } else {
         let version_len = ssl_read_u8(data, 0)?;
         if version_len % 2 != 0 {
-            return Err(Parse_error::new(
+            return Err(ParseError::new(
                 Invalid_TLS_Packet,
                 &format!("versions len not even {version_len}"),
             )
@@ -221,12 +215,11 @@ fn parse_supported_versions_extension(
         for _ in 0..version_len / 2 {
             let ver = ssl_read_u16(data, gr_offset)?;
             gr_offset += 2;
-            if is_grease(ver) {
-                continue;
-            }
-            *statistics.client_tls_versions.entry(ver).or_insert(0) += 1;
-            if ver > tls_data.highest_version {
-                tls_data.highest_version = ver;
+            if !is_grease(ver) {
+                *statistics.client_tls_versions.entry(ver).or_insert(0) += 1;
+                if ver > tls_data.highest_version {
+                    tls_data.highest_version = ver;
+                }
             }
         }
     }
@@ -317,7 +310,7 @@ pub fn parse_extension(
 }
 
 fn parse_server_hello(
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     packet: &[u8],
     statistics: &mut Statistics,
 ) -> Result<usize, Box<dyn Error>> {
@@ -330,11 +323,11 @@ fn parse_server_hello(
     //let _random = ssl_parse_slice(packet, offset..offset + 32)?;
     offset += 32;
     //debug!("random:{:x?}", random);
-    let session_id_len = ssl_read_u8(packet, offset)?;
+    let session_id_len = ssl_read_u8(packet, offset)? as usize;
     offset += 1;
     //debug!("session id len:{}", session_id_len);
     //let _session_id = ssl_parse_slice(packet, offset..offset + session_id_len as usize)?;
-    offset += session_id_len as usize;
+    offset += session_id_len;
     //  debug!("session id :{:x?}", session_id);
     packet_info.tls_server.cipher = TlsCipherSuite::from_u16(ssl_read_u16(packet, offset)?);
     offset += 2;
@@ -385,7 +378,7 @@ fn parse_server_hello(
 }
 
 fn parse_client_hello(
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     packet: &[u8],
     statistics: &mut Statistics,
 ) -> Result<usize, Box<dyn Error>> {
@@ -398,22 +391,31 @@ fn parse_client_hello(
     let _random = ssl_parse_slice(packet, offset..offset + 32)?;
     offset += 32;
     //debug!("random:{:x?}", random);
-    let session_id_len = ssl_read_u8(packet, offset)?;
+    let session_id_len = ssl_read_u8(packet, offset)? as usize;
     offset += 1;
     //debug!("session id len:{}", session_id_len);
     // let _session_id = ssl_parse_slice(packet, offset..offset + session_id_len as usize)?;
-    offset += session_id_len as usize;
+    offset += session_id_len;
     //debug!("session id :{:x?}", session_id);
     let cipher_suite_len = ssl_read_u16(packet, offset)?;
+    if cipher_suite_len % 2 != 0 {
+        return Err(ParseError::new(
+                Invalid_TLS_Packet,
+                &format!("Uneven cipher suite length: {cipher_suite_len}")
+            )
+            .into());
+    }
     //debug!("ciphersuite length:{}", cipher_suite_len);
     offset += 2;
     let mut cipher_list = Vec::new();
     for _ in 0..cipher_suite_len / 2 {
         let cs = ssl_read_u16(packet, offset)?;
-        cipher_list.push(cs);
-        let cs = TlsCipherSuite::from_u16(cs);
-        packet_info.tls_client.ciphers.push(cs);
-        *statistics.client_ciphers.entry(cs).or_insert(0) += 1;
+        let cs_val = TlsCipherSuite::from_u16(cs);
+        if !is_grease(cs) {
+            cipher_list.push(cs);
+            packet_info.tls_client.ciphers.push(cs_val);
+        }
+        *statistics.client_ciphers.entry(cs_val).or_insert(0) += 1;
         //debug!("cipher: {:}", cs.as_str());
         offset += 2;
     }
@@ -421,22 +423,22 @@ fn parse_client_hello(
     //debug!("compression methods len:{}", compression_methods_len);
     offset += 1;
     for _ in 0..compression_methods_len {
-        let _cm = ssl_read_u8(packet, offset)?;
+        // let _cm = ssl_read_u8(packet, offset)?;
         //debug!("compression method: {}", cm);
         offset += 1;
     }
-    let extension_len = ssl_read_u16(packet, offset)?;
+    let extension_len = ssl_read_u16(packet, offset)? as usize;
     //debug!("extension len:{}", extension_len);
     offset += 2;
 
     let tls_extension_data = parse_extension(
-        ssl_parse_slice(packet, offset..offset + extension_len as usize)?,
+        ssl_parse_slice(packet, offset..offset + extension_len)?,
         true,
         statistics,
     )?;
     //debug!("Sig list: {:x?}", sig_list);
 
-    offset += extension_len as usize;
+    offset += extension_len;
 
     let ja4_string = compute_ja4_client_fingerprint(
         packet_info.tls_protocol,
@@ -464,7 +466,7 @@ fn parse_client_hello(
         .tls_client
         .alpns
         .clone_from(&tls_extension_data.alpn_list);
-    packet_info.tls_client.versions = vec![packet_info.tls_server.version];
+    packet_info.tls_client.versions = vec![tls_extension_data.highest_version];
     packet_info.tls_client.signature_algorithms = tls_extension_data
         .sig_list
         .iter()
@@ -490,7 +492,7 @@ fn parse_client_hello(
 
 pub(crate) fn parse_tls_handshake(
     packet: &[u8],
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     let mut offset = 0;
@@ -508,9 +510,9 @@ pub(crate) fn parse_tls_handshake(
             TlsHandshakeType::ClientHello => {
                 // debug!("client hello {source_ip} {dest_ip} {sp} {dp}");
                 parse_client_hello(
-                packet_info,
-                ssl_parse_slice(packet, offset..offset + length)?,
-                statistics,
+                    packet_info,
+                    ssl_parse_slice(packet, offset..offset + length)?,
+                    statistics,
                 )?;
             }
             TlsHandshakeType::ServerHello => {
@@ -557,10 +559,12 @@ pub(crate) fn parse_tls_handshake(
             TlsHandshakeType::ServerKeyExchange => {
                 // key exchange // TLS 1.2 only
                 // debug!("Server key exchange");
-                parse_key_exchange(packet_info, packet, offset)?;
+                parse_key_exchange(packet_info, ssl_parse_slice(packet, offset..offset + length)?, 0)?;
             }
             TlsHandshakeType::Unknown(v) => {
-                return Err(Parse_error::new( Invalid_TLS_Packet, &format!("handshake type {v}")).into());
+                return Err(
+                    ParseError::new(Invalid_TLS_Packet, &format!("handshake type {v}")).into(),
+                );
             }
         }
 
@@ -568,16 +572,20 @@ pub(crate) fn parse_tls_handshake(
     }
     Ok(())
 }
-const TLS_RECORD_HEADER_LEN : usize = 5;
+const TLS_RECORD_HEADER_LEN: usize = 5;
 pub fn parse_ssl(
-    is_client: bool, 
-    packet_info: &mut Packet_info,
+    is_client: bool,
+    packet_info: &mut PacketInfo,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     //debug!("{:?}", &packet);
-    let packet = if is_client { packet_info.tls_client.data.clone() } else { packet_info.tls_server.data.clone() };
+    let packet = if is_client {
+        packet_info.tls_client.data.clone()
+    } else {
+        packet_info.tls_server.data.clone()
+    };
     let mut offset = 0;
-    while offset + TLS_RECORD_HEADER_LEN < packet.len() {
+    while offset + TLS_RECORD_HEADER_LEN <= packet.len() {
         let content_type_raw = ssl_read_u8(&packet, offset)?;
         let content_type = TlsRecordContentType::from(content_type_raw);
         // debug!("offset {} content type {} ", offset, content_type);
@@ -605,11 +613,9 @@ pub fn parse_ssl(
             | TlsRecordContentType::ReturnRoutabilityCheck => {}
 
             TlsRecordContentType::Unknown(v) => {
-                return Err(Parse_error::new(
-                    Invalid_TLS_Packet,
-                    &format!("Content type: {v}"),
-                )
-                .into());
+                return Err(
+                    ParseError::new(Invalid_TLS_Packet, &format!("Content type: {v}")).into(),
+                );
             }
         }
 
@@ -619,7 +625,7 @@ pub fn parse_ssl(
 }
 
 fn parse_key_exchange(
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     packet: &[u8],
     offset_in: usize,
 ) -> Result<(), Box<dyn Error>> {
@@ -637,7 +643,7 @@ fn parse_key_exchange(
 }
 
 fn parse_ecdhe_params(
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     packet: &[u8],
     offset: &mut usize,
 ) -> Result<(), Box<dyn Error>> {
@@ -646,7 +652,7 @@ fn parse_ecdhe_params(
 
     if curve_type != 3 {
         // Only named_curve (3) is supported.
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Unsupported curve type: {curve_type}"),
         )
@@ -668,7 +674,7 @@ fn parse_ecdhe_params(
 }
 
 fn parse_dhe_params(
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     packet: &[u8],
     offset: &mut usize,
 ) -> Result<(), Box<dyn Error>> {

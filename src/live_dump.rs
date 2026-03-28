@@ -1,4 +1,4 @@
-use crate::packet_info::Packet_info;
+use crate::packet_info::PacketInfo;
 use crate::TLS_Protocol;
 use core::fmt;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ use tracing::{debug, error};
     Default,
 )]
 
-pub(crate) enum Filter_fields {
+pub(crate) enum FilterFields {
     SRC_IP,
     DST_IP,
     SRC_PORT,
@@ -39,34 +39,31 @@ pub(crate) enum Filter_fields {
     ASN,
 }
 
-impl Filter_fields {
+impl FilterFields {
     pub(crate) fn to_str(&self) -> &'static str {
         self.into()
     }
     pub(crate) fn find(val: &str) -> Result<Self, Box<dyn std::error::Error>> {
         // Attempt to parse the string into the enum variant
         val.to_uppercase()
-            .parse::<Filter_fields>()
+            .parse::<FilterFields>()
             .map_err(|_| "Not found".into())
     }
 }
 
-impl fmt::Display for Filter_fields {
+impl fmt::Display for FilterFields {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.to_str())
     }
 }
 #[cfg(test)]
 mod dns_filter_fields_tests {
-    use crate::live_dump::Filter_fields;
+    use crate::live_dump::FilterFields;
 
     #[test]
     fn test_filter_fields() {
-        assert_eq!(
-            Filter_fields::find("SRC_IP").unwrap(),
-            Filter_fields::SRC_IP
-        );
-        assert_eq!(Filter_fields::find("NAME").unwrap(), Filter_fields::NAME);
+        assert_eq!(FilterFields::find("SRC_IP").unwrap(), FilterFields::SRC_IP);
+        assert_eq!(FilterFields::find("NAME").unwrap(), FilterFields::NAME);
     }
 }
 #[derive(
@@ -82,7 +79,7 @@ mod dns_filter_fields_tests {
     AsRefStr,
     Default,
 )]
-enum Filter_operator {
+enum FilterOperator {
     #[default]
     EQUAL,
     NOT_EQUAL,
@@ -91,19 +88,19 @@ enum Filter_operator {
     CONTAINS,
 }
 
-impl Filter_operator {
+impl FilterOperator {
     #[inline]
     pub(crate) fn to_str(&self) -> &'static str {
         self.into()
     }
 }
 
-impl fmt::Display for Filter_operator {
+impl fmt::Display for FilterOperator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.to_str())
     }
 }
-type SimpleExpr = (Filter_fields, Filter_operator, String);
+type SimpleExpr = (FilterFields, FilterOperator, String);
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize, Default)]
 pub(crate) struct Filter {
@@ -114,7 +111,7 @@ pub(crate) struct Filter {
 
 impl fmt::Display for Filter {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", self.to_str())
+        write!(f, "{} {} {}", self.expr.0, self.expr.1, self.expr.2)
     }
 }
 
@@ -122,7 +119,7 @@ impl Filter {
     pub(crate) fn new(s: &str) -> Result<Filter, Box<dyn std::error::Error>> {
         let mut spl = s.split_whitespace();
         let field = if let Some(x) = spl.next() {
-            match Filter_fields::find(x) {
+            match FilterFields::find(x) {
                 Ok(x) => x,
                 Err(e) => {
                     debug!("Not found");
@@ -137,118 +134,118 @@ impl Filter {
         debug!("Field: {:?}", field);
         let oper = match spl.next() {
             Some(x) => match x {
-                "=" | "==" => Filter_operator::EQUAL,
-                "!=" => Filter_operator::NOT_EQUAL,
-                "^=" => Filter_operator::START_WITH,
-                "$=" => Filter_operator::END_WITH,
-                "*=" => Filter_operator::CONTAINS,
+                "=" | "==" => FilterOperator::EQUAL,
+                "!=" => FilterOperator::NOT_EQUAL,
+                "^=" => FilterOperator::START_WITH,
+                "$=" => FilterOperator::END_WITH,
+                "*=" => FilterOperator::CONTAINS,
                 _ => return Err("unknown operator".into()),
             },
-            None => return Err("not found".into()),
+            None => return Err("Operator not found".into()),
         };
         debug!("Oper: {:?}", oper);
-        let Some(value) = spl.next() else {
-            return Err("not found".into());
-        };
+        let value = spl.collect::<Vec<_>>().join(" ");
+        if value.is_empty() {
+            return Err("Value not found".into());
+        }
         debug!("Value: {:?}", value);
-
         Ok(Filter {
-            expr: (field, oper, value.to_owned()),
+            expr: (field, oper, value.clone()),
         })
     }
 
-    fn matches(&self, packet_info: &Packet_info) -> bool {
+    fn matches(&self, packet_info: &PacketInfo) -> bool {
         match self.expr.0 {
-            Filter_fields::PROTOCOL => {
+            FilterFields::PROTOCOL => {
                 let Ok(prot) = TLS_Protocol::from_str(&self.expr.2.to_uppercase()) else {
                     return false;
                 };
-                if self.expr.1 == Filter_operator::EQUAL {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.tls_protocol == prot;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.tls_protocol != prot;
                 }
                 false
             }
-            Filter_fields::SRC_IP => {
+            FilterFields::SRC_IP => {
                 let Ok(src_addr) = self.expr.2.parse::<IpAddr>() else {
                     return false;
                 };
-                if self.expr.1 == Filter_operator::EQUAL {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.s_addr == src_addr;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.s_addr != src_addr;
                 }
                 false
             }
-            Filter_fields::DST_IP => {
+            FilterFields::DST_IP => {
                 let Ok(dst_addr) = self.expr.2.parse::<IpAddr>() else {
                     return false;
                 };
-                if self.expr.1 == Filter_operator::EQUAL {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.d_addr == dst_addr;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.d_addr != dst_addr;
                 }
                 false
             }
-            Filter_fields::SRC_PORT => {
+            FilterFields::SRC_PORT => {
                 let Ok(port) = self.expr.2.parse::<u16>() else {
                     return false;
                 };
-                if self.expr.1 == Filter_operator::EQUAL {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.sp == port;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.sp != port;
                 }
                 false
             }
-            Filter_fields::DST_PORT => {
+            FilterFields::DST_PORT => {
                 let Ok(port) = self.expr.2.parse::<u16>() else {
                     return false;
                 };
-                if self.expr.1 == Filter_operator::EQUAL {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.dp == port;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.dp != port;
                 }
                 false
             }
 
-            Filter_fields::NAME => {
-                if self.expr.1 == Filter_operator::EQUAL {
+            FilterFields::NAME => {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.tls_client.sni == self.expr.2;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.tls_client.sni != self.expr.2;
-                } else if self.expr.1 == Filter_operator::START_WITH {
+                } else if self.expr.1 == FilterOperator::START_WITH {
                     return packet_info.tls_client.sni.starts_with(&self.expr.2);
-                } else if self.expr.1 == Filter_operator::END_WITH {
+                } else if self.expr.1 == FilterOperator::END_WITH {
                     return packet_info.tls_client.sni.ends_with(&self.expr.2);
-                } else if self.expr.1 == Filter_operator::CONTAINS {
+                } else if self.expr.1 == FilterOperator::CONTAINS {
                     return packet_info.tls_client.sni.contains(&self.expr.2);
                 }
                 false
             }
 
-            Filter_fields::DOMAIN => {
-                if self.expr.1 == Filter_operator::EQUAL {
+            FilterFields::DOMAIN => {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.tls_server.domain == self.expr.2;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.tls_server.domain != self.expr.2;
-                } else if self.expr.1 == Filter_operator::START_WITH {
+                } else if self.expr.1 == FilterOperator::START_WITH {
                     return packet_info.tls_server.domain.starts_with(&self.expr.2);
-                } else if self.expr.1 == Filter_operator::END_WITH {
+                } else if self.expr.1 == FilterOperator::END_WITH {
                     return packet_info.tls_server.domain.ends_with(&self.expr.2);
-                } else if self.expr.1 == Filter_operator::CONTAINS {
+                } else if self.expr.1 == FilterOperator::CONTAINS {
                     return packet_info.tls_server.domain.contains(&self.expr.2);
                 }
                 false
             }
 
-            Filter_fields::ASN => {
-                if self.expr.1 == Filter_operator::EQUAL {
+            FilterFields::ASN => {
+                if self.expr.1 == FilterOperator::EQUAL {
                     return packet_info.tls_server.asn.to_string() == self.expr.2;
-                } else if self.expr.1 == Filter_operator::NOT_EQUAL {
+                } else if self.expr.1 == FilterOperator::NOT_EQUAL {
                     return packet_info.tls_server.asn.to_string() != self.expr.2;
                 }
                 false
@@ -276,7 +273,7 @@ impl Live_dump_session {
         }
     }
 
-    pub(crate) fn matches(&self, packet_info: &Packet_info) -> bool {
+    pub(crate) fn matches(&self, packet_info: &PacketInfo) -> bool {
         for filter in &self.filters {
             if !filter.matches(packet_info) {
                 return false;
@@ -329,27 +326,25 @@ pub(crate) struct Live_dump {
 }
 
 impl Live_dump {
-    pub fn new(addr: &str, port: u16) -> Live_dump {
+    pub fn new(addr: &str, port: u16) -> Result<Option<Live_dump>, Box<dyn std::error::Error>> {
         if addr.is_empty() || port == 0 {
             debug!("Live dump disabled");
-            return Live_dump {
-                listener: None,
-                streams: Vec::new(),
-            };
+            return Ok(None);
         }
 
-        Live_dump {
+        let ld = Live_dump {
             listener: if let Some(x) = listen(addr, port) {
                 debug!("Listening on {addr}:{port}");
                 let Ok(()) = x.set_nonblocking(true) else {
-                    panic!("Cannot set non-blocking on socket");
+                    return Err(Box::from("Cannot set non-blocking on socket"));
                 };
                 Some(x)
             } else {
-                panic!("Cannot listen on {addr}:{port}")
+                return Err(Box::from("Cannot listen on {addr}:{port}"));
             },
             streams: Vec::new(),
-        }
+        };
+        Ok(Some(ld))
     }
 
     pub fn accept(&mut self) {
@@ -375,7 +370,7 @@ impl Live_dump {
         }
     }
 
-    pub fn write_all(&mut self, p1: &Packet_info) {
+    pub fn write_all(&mut self, p1: &PacketInfo) {
         let mut x = Vec::new();
 
         let tmp_str = &format!("{p1:#}");
@@ -387,7 +382,7 @@ impl Live_dump {
                 }
             }
         }
-        for i in x {
+        for i in x.into_iter().rev() {
             debug!("Removing connection {i}");
             self.streams.remove(i);
         }

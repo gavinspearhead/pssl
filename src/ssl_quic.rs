@@ -1,11 +1,13 @@
 use crate::config::Config;
 use crate::errors::ParseErrorType::Invalid_TLS_Packet;
-use crate::errors::Parse_error;
-use crate::packet_info::{Packet_Info_List, Packet_info, Transport_Protocol};
+use crate::errors::ParseError;
+use crate::packet_info::{PacketInfo, PacketInfoList};
 use crate::ssl_helper::{
     ssl_parse_slice, ssl_parse_slice_mut, ssl_read_u16, ssl_read_u24, ssl_read_u32, ssl_read_u8,
 };
+use crate::ssl_quic_frame_types::QuicFrameType;
 use crate::ssl_tls::parse_tls_handshake;
+use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
 use crate::TLS_Protocol;
 use aes::Aes128;
@@ -18,82 +20,6 @@ use sha2::Sha256;
 use std::error::Error;
 use std::net::IpAddr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u64)]
-enum QuicFrameType {
-    Padding = 0x00,
-    Ping = 0x01,
-    Ack = 0x02,
-    AckEcn = 0x03,
-    ResetStream = 0x04,
-    StopSending = 0x05,
-    Crypto = 0x06,
-    NewToken = 0x07,
-
-    /// STREAM frames are actually the range 0x08..=0x0f (flags in low bits).
-    /// We map all of them to this variant; keep the raw type around if you need flags.
-    Stream = 0x08,
-
-    MaxData = 0x10,
-    MaxStreamData = 0x11,
-    MaxStreamsBidi = 0x12,
-    MaxStreamsUni = 0x13,
-    DataBlocked = 0x14,
-    StreamDataBlocked = 0x15,
-    StreamsBlockedBidi = 0x16,
-    StreamsBlockedUni = 0x17,
-    NewConnectionId = 0x18,
-    RetireConnectionId = 0x19,
-    PathChallenge = 0x1a,
-    PathResponse = 0x1b,
-    ConnectionCloseTransport = 0x1c,
-    ConnectionCloseApplication = 0x1d,
-    HandshakeDone = 0x1e,
-
-    // RFC 9221 (extension): Datagram frames
-    Datagram = 0x30,
-    DatagramWithLen = 0x31,
-}
-
-impl QuicFrameType {
-    #[inline]
-    fn from_u64(v: u64) -> Option<Self> {
-        match v {
-            0x00 => Some(Self::Padding),
-            0x01 => Some(Self::Ping),
-            0x02 => Some(Self::Ack),
-            0x03 => Some(Self::AckEcn),
-            0x04 => Some(Self::ResetStream),
-            0x05 => Some(Self::StopSending),
-            0x06 => Some(Self::Crypto),
-            0x07 => Some(Self::NewToken),
-
-            0x08..=0x0f => Some(Self::Stream),
-
-            0x10 => Some(Self::MaxData),
-            0x11 => Some(Self::MaxStreamData),
-            0x12 => Some(Self::MaxStreamsBidi),
-            0x13 => Some(Self::MaxStreamsUni),
-            0x14 => Some(Self::DataBlocked),
-            0x15 => Some(Self::StreamDataBlocked),
-            0x16 => Some(Self::StreamsBlockedBidi),
-            0x17 => Some(Self::StreamsBlockedUni),
-            0x18 => Some(Self::NewConnectionId),
-            0x19 => Some(Self::RetireConnectionId),
-            0x1a => Some(Self::PathChallenge),
-            0x1b => Some(Self::PathResponse),
-            0x1c => Some(Self::ConnectionCloseTransport),
-            0x1d => Some(Self::ConnectionCloseApplication),
-            0x1e => Some(Self::HandshakeDone),
-
-            0x30 => Some(Self::Datagram),
-            0x31 => Some(Self::DatagramWithLen),
-
-            _ => None,
-        }
-    }
-}
-
 const QUIC_V1_SALT: [u8; 20] = [
     0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad,
     0xcc, 0xbb, 0x7f, 0x0a,
@@ -101,7 +27,7 @@ const QUIC_V1_SALT: [u8; 20] = [
 
 fn hkdf_expand_label(secret: &[u8], label: &str, length: u16) -> Result<Vec<u8>, Box<dyn Error>> {
     let hk = Hkdf::<Sha256>::from_prk(secret)
-        .map_err(|_| Parse_error::new(Invalid_TLS_Packet, "Invalid PRK length for SHA256"))?;
+        .map_err(|_| ParseError::new(Invalid_TLS_Packet, "Invalid PRK length for SHA256"))?;
     // 1. Build the "tls13 " prefixed label
     let full_label = format!("tls13 {label}");
 
@@ -115,7 +41,7 @@ fn hkdf_expand_label(secret: &[u8], label: &str, length: u16) -> Result<Vec<u8>,
 
     let mut okm = vec![0u8; length as usize];
     hk.expand(&info, &mut okm)
-        .map_err(|_| Parse_error::new(Invalid_TLS_Packet, "HKDF expansion failed"))?;
+        .map_err(|_| ParseError::new(Invalid_TLS_Packet, "HKDF expansion failed"))?;
     Ok(okm)
 }
 
@@ -215,13 +141,13 @@ fn derive_packet_keys(secret: &[u8]) -> Result<PacketKeys, Box<dyn Error>> {
     Ok(PacketKeys {
         hp: hkdf_expand_label(secret, "quic hp", 16)?
             .try_into()
-            .map_err(|_| Parse_error::new(Invalid_TLS_Packet, "QUIC HP key size mismatch"))?,
+            .map_err(|_| ParseError::new(Invalid_TLS_Packet, "QUIC HP key size mismatch"))?,
         key: hkdf_expand_label(secret, "quic key", 16)?
             .try_into()
-            .map_err(|_| Parse_error::new(Invalid_TLS_Packet, "QUCI key size mismatch"))?,
+            .map_err(|_| ParseError::new(Invalid_TLS_Packet, "QUIC key size mismatch"))?,
         iv: hkdf_expand_label(secret, "quic iv", 12)?
             .try_into()
-            .map_err(|_| Parse_error::new(Invalid_TLS_Packet, "QUIC IV size mismatch"))?,
+            .map_err(|_| ParseError::new(Invalid_TLS_Packet, "QUIC IV size mismatch"))?,
     })
 }
 
@@ -252,7 +178,7 @@ pub fn remove_header_protection(
     // Packet number length is encoded in low 2 bits
     let pn_len = (packet[0] & 0x03) as usize + 1;
     if packet.len() < pn_offset + pn_len {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Packet too short {:x}", packet.len()),
         )
@@ -267,9 +193,9 @@ pub fn remove_header_protection(
     Ok(pn_len)
 }
 
-fn parse_varint(buf: &[u8], offset: usize) -> Result<(u64, usize), Parse_error> {
+fn parse_varint(buf: &[u8], offset: usize) -> Result<(u64, usize), ParseError> {
     let remaining = buf.get(offset..).ok_or_else(|| {
-        Parse_error::new(
+        ParseError::new(
             Invalid_TLS_Packet,
             &format!(
                 "Offset {offset} out of bounds for buffer length {}",
@@ -279,7 +205,7 @@ fn parse_varint(buf: &[u8], offset: usize) -> Result<(u64, usize), Parse_error> 
     })?;
 
     if remaining.is_empty() {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Empty buffer at offset {offset}"),
         ));
@@ -292,12 +218,12 @@ fn parse_varint(buf: &[u8], offset: usize) -> Result<(u64, usize), Parse_error> 
         0b10 => 4,
         0b11 => 8,
         _ => {
-            return Err(Parse_error::new(Invalid_TLS_Packet, "Invalid varint size"));
+            return Err(ParseError::new(Invalid_TLS_Packet, "Invalid varint size"));
         }
     };
 
     if remaining.len() < len {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!(
                 "Packet too short: expected {len} bytes, got {}",
@@ -321,10 +247,10 @@ fn decrypt_quic_payload(
     aad: &[u8],
 ) -> Result<usize, Box<dyn Error>> {
     if aead_key.len() != 16 || iv.len() != 12 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!(
-                "Mismatch IV and AAD length {} {} ",
+                "Mismatch key and iv length {} {} ",
                 aead_key.len(),
                 iv.len()
             ),
@@ -344,7 +270,7 @@ fn decrypt_quic_payload(
         nonce_bytes[4 + i] ^= pn_bytes[i];
     }
     if ciphertext.len() < 16 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             "Ciphertext too short to contain authentication tag",
         )
@@ -356,7 +282,7 @@ fn decrypt_quic_payload(
     let tag = aes_gcm::Tag::from_slice(tag);
     cipher
         .decrypt_in_place_detached(nonce, aad, data, tag)
-        .map_err(|_| Parse_error::new(Invalid_TLS_Packet, "Decryption failed"))?;
+        .map_err(|_| ParseError::new(Invalid_TLS_Packet, "Decryption failed"))?;
     Ok(ciphertext.len().saturating_sub(16))
 }
 
@@ -388,25 +314,26 @@ fn parse_ack_frame(buf: &[u8], pos_in: usize) -> Result<usize, Box<dyn Error>> {
     let (_, len) = parse_varint(buf, pos)?;
     pos += len;
     if range_count > (buf.len().saturating_sub(pos) as u64 / 2) {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             "Invalid range count: exceeds remaining buffer capacity",
-        ).into());
+        )
+        .into());
     }
     for _ in 0..usize::try_from(range_count)? {
         // Gap
         pos +=
-            skip_varint(buf, pos).ok_or_else(|| Parse_error::new(Invalid_TLS_Packet, "ACK Gap"))?;
+            skip_varint(buf, pos).ok_or_else(|| ParseError::new(Invalid_TLS_Packet, "ACK Gap"))?;
         // Length
         pos += skip_varint(buf, pos)
-            .ok_or_else(|| Parse_error::new(Invalid_TLS_Packet, "ACK Range Len"))?;
+            .ok_or_else(|| ParseError::new(Invalid_TLS_Packet, "ACK Range Len"))?;
     }
     Ok(pos - pos_in)
 }
 
 fn process_quic_handshake_data(
     is_client: bool,
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     if is_client {
@@ -425,26 +352,26 @@ fn process_quic_handshake_data(
     Ok(())
 }
 
-fn ssl_read_packet_number(packet: &[u8], offset: usize, pn_len: usize) -> Result<u32, Parse_error> {
+fn ssl_read_packet_number(packet: &[u8], offset: usize, pn_len: usize) -> Result<u32, ParseError> {
     match pn_len {
         1 => Ok(u32::from(ssl_read_u8(packet, offset)?)),
         2 => Ok(u32::from(ssl_read_u16(packet, offset)?)),
         3 => Ok(ssl_read_u24(packet, offset)?),
         4 => Ok(ssl_read_u32(packet, offset)?),
-        _ => Err(Parse_error::new(
+        _ => Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Packet number length {pn_len}"),
         )),
     }
 }
 
-const MAX_HANDSHAKE_SIZE: u64 = (32*1024) + 10;
+const MAX_HANDSHAKE_SIZE: u64 = (32 * 1024) + 10;
 
 fn parse_crypto_frame(
     packet_payload: &[u8],
     mut crypto_offset: usize,
     is_client: bool,
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     _frame_type: u64,
 ) -> Result<usize, Box<dyn Error>> {
     let start_offset = crypto_offset;
@@ -472,7 +399,7 @@ fn parse_crypto_frame(
     let total_required = offset.saturating_add(length);
 
     if total_required > MAX_HANDSHAKE_SIZE {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Length and offset too large {length} {offset}"),
         )
@@ -490,14 +417,14 @@ fn parse_crypto_frame(
 pub(crate) fn parse_quic(
     packet: &mut [u8],
     config: &Config,
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     ts: DateTime<Utc>,
     source_ip: &IpAddr,
     dest_ip: &IpAddr,
     sp: u16,
     dp: u16,
     statistics: &mut Statistics,
-    transport_protocol: Transport_Protocol,
+    transport_protocol: TransportProtocol,
 ) -> Result<(), Box<dyn Error>> {
     let is_client = config.quic_ports.contains(&dp);
     let mut offset = 0;
@@ -511,7 +438,7 @@ pub(crate) fn parse_quic(
         .packets
         .entry(packet_key)
         .or_insert_with(|| {
-            Packet_info::new(
+            PacketInfo::new(
                 ts,
                 packet_key.2,
                 packet_key.3,
@@ -521,10 +448,7 @@ pub(crate) fn parse_quic(
                 transport_protocol,
             )
         });
-    if flag & 0x80 != 0x80 {
-        // not an i=itial packet or not a long header
-        return Ok(());
-    }
+
     if flag & 0x80 != 0x80 || flag & 0x40 == 0 {
         // Should check the Fixed Bit (0x40)
         return Ok(());
@@ -541,29 +465,29 @@ pub(crate) fn parse_quic(
     }
     let version = ssl_read_u32(packet, offset + 1)?;
     if version != 1 {
-        return Err(Parse_error::new(Invalid_TLS_Packet, &format!("Version = {version:x}")).into());
+        return Err(ParseError::new(Invalid_TLS_Packet, &format!("Version = {version:x}")).into());
     }
-    let d_conn_id_len = ssl_read_u8(packet, offset + 5)?;
+    let d_conn_id_len = ssl_read_u8(packet, offset + 5)? as usize;
     if d_conn_id_len > 20 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("D conn Id > 20 {d_conn_id_len}"),
         )
         .into());
     }
     offset += 6;
-    let d_conn_id = ssl_parse_slice(packet, offset..offset + d_conn_id_len as usize)?;
-    offset += d_conn_id_len as usize;
-    let s_conn_id_len = ssl_read_u8(packet, offset)?;
+    let d_conn_id = ssl_parse_slice(packet, offset..offset + d_conn_id_len)?;
+    offset += d_conn_id_len;
+    let s_conn_id_len = ssl_read_u8(packet, offset)? as usize;
     if s_conn_id_len > 20 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("s conn Id > 20 {s_conn_id_len}"),
         )
         .into());
     }
     //  let _s_conn_id = ssl_parse_slice(packet, offset + 1..offset + 1 + s_conn_id_len as usize)?;
-    offset += 1 + s_conn_id_len as usize;
+    offset += 1 + s_conn_id_len;
     /*debug!(
         "QUIC d_conn_id {:x} {:x?}, {:x }{:x?} {}",
         d_conn_id_len, d_conn_id, s_conn_id_len, s_conn_id, offset
@@ -574,7 +498,7 @@ pub(crate) fn parse_quic(
         packet_info.initial_client_secret = client_secret;
         packet_info.initial_server_secret = server_secret;
     } else if !is_client && packet_info.initial_server_secret.is_empty() {
-        return Err(Parse_error::new(Invalid_TLS_Packet, "Missed initial d_conn_id ").into());
+        return Err(ParseError::new(Invalid_TLS_Packet, "Missed initial d_conn_id ").into());
     }
     let secret = if is_client {
         &packet_info.initial_client_secret
@@ -593,7 +517,7 @@ pub(crate) fn parse_quic(
     //debug!("QUIC packet nr: {packet_number} QUIC len: {len}");
     // debug!("Frame {:x}", packet[offset]);
     if len < pn_len as u64 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Invalid packet length {pn_len} "),
         )

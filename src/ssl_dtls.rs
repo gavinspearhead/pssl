@@ -1,13 +1,14 @@
 use crate::config::Config;
 use crate::errors::ParseErrorType::Invalid_TLS_Packet;
-use crate::errors::Parse_error;
+use crate::errors::ParseError;
 use crate::ja4::{
     compute_ja3_client_fingerprint, compute_ja3_server_fingerprint, compute_ja4_client_fingerprint,
     compute_ja4_server_fingerprint,
 };
-use crate::packet_info::{Packet_Info_List, Packet_info, Transport_Protocol};
+use crate::packet_info::{PacketInfo, PacketInfoList};
 use crate::ssl_helper::{ssl_parse_slice, ssl_read_u16, ssl_read_u24, ssl_read_u48, ssl_read_u8};
 use crate::ssl_tls::parse_extension;
+use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
 use crate::tls_cipher_suites::TlsCipherSuite;
 pub use crate::tls_groups::TlsSupportedGroup;
@@ -20,7 +21,7 @@ use tracing::debug;
 
 pub fn parse_dtls(
     packet: &mut [u8],
-    packet_info_list: &mut Packet_Info_List,
+    packet_info_list: &mut PacketInfoList,
     ts: DateTime<Utc>,
     source_ip: &IpAddr,
     dest_ip: &IpAddr,
@@ -28,7 +29,7 @@ pub fn parse_dtls(
     dp: u16,
     statistics: &mut Statistics,
     config: &Config,
-    transport_protocol: Transport_Protocol,
+    transport_protocol: TransportProtocol,
 ) -> Result<(), Box<dyn Error>> {
     let is_client = config.dtls_ports.contains(&dp);
     let packet_key = if is_client {
@@ -40,7 +41,7 @@ pub fn parse_dtls(
         .packets
         .entry(packet_key)
         .or_insert_with(|| {
-            Packet_info::new(
+            PacketInfo::new(
                 ts,
                 packet_key.2,
                 packet_key.3,
@@ -54,21 +55,21 @@ pub fn parse_dtls(
     while offset < packet.len() {
         let content_type = ssl_read_u8(packet, offset)?;
         offset += 1;
-        let version = ssl_read_u16(packet, offset)?;
+        let _version = ssl_read_u16(packet, offset)?;
         offset += 2;
-        let epoch = ssl_read_u16(packet, offset)?;
+        let _epoch = ssl_read_u16(packet, offset)?;
         offset += 2;
-        let sequence_number = ssl_read_u48(packet, offset)?;
+        let _sequence_number = ssl_read_u48(packet, offset)?;
         offset += 6;
         let length = ssl_read_u16(packet, offset)?;
         offset += 2;
         let start_offset = offset;
 
-        debug!("dtls {content_type}  {version:x} {epoch} {sequence_number} {length}");
+        //debug!("dtls {content_type}  {version:x} {epoch} {sequence_number} {length}");
         if content_type == 22 {
             let handshake_type = ssl_read_u8(packet, offset)?;
             offset += 1;
-            debug!("dtls handshake type:{}", handshake_type);
+            //debug!("dtls handshake type:{}", handshake_type);
             let data = ssl_parse_slice(packet, offset..)?;
             if handshake_type == 1 {
                 parse_packet(data, packet_info, statistics, handshake_type, is_client)?;
@@ -90,7 +91,7 @@ pub fn parse_dtls(
                 // server handshake done
             }
         } else if content_type == 20 {
-            debug!("Done - change cipher spec");
+            //debug!("Done - change cipher spec");
             if is_client {
                 packet_info.tls_client.done = true;
                 packet_info.tls_client.initial_seqnr = None;
@@ -106,19 +107,19 @@ pub fn parse_dtls(
 
 fn parse_packet(
     packet: &[u8],
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     statistics: &mut Statistics,
     handshake_type: u8,
     is_client: bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut offset = 0;
-    let length = ssl_read_u24(packet, offset)?;
+    let length = ssl_read_u24(packet, offset)? as usize;
     offset += 3;
     let msg_seq = ssl_read_u16(packet, offset)?;
     offset += 2;
-    let fragment_offset = ssl_read_u24(packet, offset)?;
+    let fragment_offset = ssl_read_u24(packet, offset)? as usize;
     offset += 3;
-    let fragment_length = ssl_read_u24(packet, offset)?;
+    let fragment_length = ssl_read_u24(packet, offset)? as usize;
     offset += 3;
     //let version = ssl_read_u16(packet, offset)?;
     // offset += 2;
@@ -127,26 +128,22 @@ fn parse_packet(
         &packet[0..8]
     );
     if fragment_offset > 16384 || length > 64 * 1024 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("DTLS Length {length} or fragment size {fragment_offset} exceeded "),
         )
         .into());
     }
     if length < fragment_offset + fragment_length {
-        return Err(Parse_error::new(Invalid_TLS_Packet, &format!("DTLS fragment offset exceeds length {length} < {fragment_offset} + {fragment_length} ")).into());
+        return Err(ParseError::new(Invalid_TLS_Packet, &format!("DTLS fragment offset exceeds length {length} < {fragment_offset} + {fragment_length} ")).into());
     }
     if is_client {
-        packet_info.tls_client.data.resize(length as usize, 0);
-        packet_info.tls_client.data
-            [fragment_offset as usize..fragment_offset as usize + fragment_length as usize]
-            .copy_from_slice(ssl_parse_slice(
-                packet,
-                offset..offset + fragment_length as usize,
-            )?);
-        packet_info.tls_client.data_len += fragment_length as usize;
+        packet_info.tls_client.data.resize(length, 0);
+        packet_info.tls_client.data[fragment_offset..fragment_offset + fragment_length]
+            .copy_from_slice(ssl_parse_slice(packet, offset..offset + fragment_length)?);
+        packet_info.tls_client.data_len += fragment_length;
 
-        if (fragment_offset as usize + fragment_length as usize) >= length as usize {
+        if (fragment_offset + fragment_length) >= length {
             if handshake_type == 1 {
                 parse_dtls_client_hello(packet_info, statistics)?;
             } else if handshake_type == 16 {
@@ -154,15 +151,11 @@ fn parse_packet(
             }
         }
     } else {
-        packet_info.tls_server.data.resize(length as usize, 0);
-        packet_info.tls_server.data
-            [fragment_offset as usize..fragment_offset as usize + fragment_length as usize]
-            .copy_from_slice(ssl_parse_slice(
-                packet,
-                offset..offset + fragment_length as usize,
-            )?);
-        packet_info.tls_server.data_len += fragment_length as usize;
-        if (fragment_offset as usize + fragment_length as usize) >= length as usize {
+        packet_info.tls_server.data.resize(length, 0);
+        packet_info.tls_server.data[fragment_offset..fragment_offset + fragment_length]
+            .copy_from_slice(ssl_parse_slice(packet, offset..offset + fragment_length)?);
+        packet_info.tls_server.data_len += fragment_length;
+        if (fragment_offset + fragment_length) >= length {
             if handshake_type == 2 {
                 parse_dtls_server_hello(packet_info, statistics)?;
             } else if handshake_type == 12 {
@@ -174,7 +167,7 @@ fn parse_packet(
 }
 
 fn parse_dtls_server_hello(
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     let mut offset = 0;
@@ -183,18 +176,18 @@ fn parse_dtls_server_hello(
     offset += 2;
     //let random = ssl_parse_slice(packet, offset..offset + 32)?;
     offset += 32;
-    let session_id_len = ssl_read_u8(packet, offset)?;
+    let session_id_len = ssl_read_u8(packet, offset)? as usize;
     offset += 1;
     // let session_id = ssl_parse_slice(packet, offset..offset + session_id_len as usize)?;
-    offset += session_id_len as usize;
+    offset += session_id_len;
     let cipher_suite = ssl_read_u16(packet, offset)?;
     offset += 2;
     let compression_method = ssl_read_u8(packet, offset)?;
     offset += 1;
-    let extentions_length = ssl_read_u16(packet, offset)?;
+    let extentions_length = ssl_read_u16(packet, offset)? as usize;
     offset += 2;
     let ext_data = parse_extension(
-        ssl_parse_slice(packet, offset..offset + extentions_length as usize)?,
+        ssl_parse_slice(packet, offset..offset + extentions_length)?,
         false,
         statistics,
     )?;
@@ -212,12 +205,12 @@ fn parse_dtls_server_hello(
     Ok(())
 }
 
-fn parse_dtls_server_keyexchange(packet_info: &mut Packet_info) -> Result<(), Box<dyn Error>> {
+fn parse_dtls_server_keyexchange(packet_info: &mut PacketInfo) -> Result<(), Box<dyn Error>> {
     let mut offset = 0;
     let curve_type = ssl_read_u8(&packet_info.tls_server.data, offset)?;
     offset += 1;
     if curve_type != 3 {
-        return Err(Parse_error::new(
+        return Err(ParseError::new(
             Invalid_TLS_Packet,
             &format!("Invalid curve type {curve_type}"),
         )
@@ -225,21 +218,21 @@ fn parse_dtls_server_keyexchange(packet_info: &mut Packet_info) -> Result<(), Bo
     }
     let curve = ssl_read_u16(&packet_info.tls_server.data, offset)?;
     offset += 2;
-    let pubkey_len = ssl_read_u8(&packet_info.tls_server.data, offset)?;
+    let pubkey_len = ssl_read_u8(&packet_info.tls_server.data, offset)? as usize;
     offset += 1;
-    //    let pubkey = ssl_parse_slice( &packet_info.tls_server.data, offset..offset + pubkey_len as usize, )?;
-    offset += pubkey_len as usize;
+    //    let pubkey = ssl_parse_slice( &packet_info.tls_server.data, offset..offset + pubkey_len , )?;
+    offset += pubkey_len;
     let sig_alg = ssl_read_u16(&packet_info.tls_server.data, offset)?;
-    offset += 2;
+    //offset += 2;
     // let sig_len = ssl_read_u16(&packet_info.tls_server.data, offset)?;
-    offset += 2;
+    //offset += 2;
     //    let sig = ssl_parse_slice( &packet_info.tls_server.data, offset..offset + sig_len as usize, )?;
     packet_info.tls_server.signature_algorithm = TlsSignatureScheme::from_u16(sig_alg);
     packet_info.tls_server.curve = TlsSupportedGroup::from_u16(curve);
     Ok(())
 }
 fn parse_dtls_client_hello(
-    packet_info: &mut Packet_info,
+    packet_info: &mut PacketInfo,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     let mut offset = 0;
@@ -248,12 +241,12 @@ fn parse_dtls_client_hello(
     offset += 2;
     //    let _random = ssl_parse_slice(packet, offset..offset + 32)?;
     offset += 32;
-    let session_id_len = ssl_read_u8(packet, offset)?;
+    let session_id_len = ssl_read_u8(packet, offset)? as usize;
     offset += 1;
-    let cookie_len = ssl_read_u8(packet, offset)?;
+    let cookie_len = ssl_read_u8(packet, offset)? as usize;
     offset += 1;
     //    let cookie = ssl_parse_slice(packet, offset..offset + cookie_len as usize)?;
-    offset += cookie_len as usize;
+    offset += cookie_len;
     let cipher_suite_len = ssl_read_u16(packet, offset)?;
     offset += 2;
     let cipher_list = &mut Vec::new();
@@ -274,18 +267,18 @@ fn parse_dtls_client_hello(
         //debug!("compression method: {}", cm);
         offset += 1;
     }
-    let extension_len = ssl_read_u16(packet, offset)?;
+    let extension_len = ssl_read_u16(packet, offset)? as usize;
     //debug!("extension len:{}", extension_len);
     offset += 2;
 
     let tls_extension_data = parse_extension(
-        ssl_parse_slice(packet, offset..offset + extension_len as usize)?,
+        ssl_parse_slice(packet, offset..offset + extension_len)?,
         true,
         statistics,
     )?;
     //debug!("Sig list: {:x?}", sig_list);
     debug!("client hello done {session_id_len} {cookie_len} {cipher_suite_len} {compression_methods_len} {extension_len} {:?}", tls_extension_data.ext_list);
-    offset += extension_len as usize;
+    //offset += extension_len;
 
     let ja4_string = compute_ja4_client_fingerprint(
         packet_info.tls_protocol,
@@ -327,14 +320,12 @@ fn parse_dtls_client_hello(
     Ok(())
 }
 
-fn parse_dtls_client_keyexchange(packet_info: &mut Packet_info) -> Result<(), Box<dyn Error>> {
+fn parse_dtls_client_keyexchange(packet_info: &mut PacketInfo) -> Result<(), Box<dyn Error>> {
     let mut offset = 0;
-    let pubkey_len = ssl_read_u8(&packet_info.tls_client.data, offset)?;
+    let data = &packet_info.tls_client.data;
+    let pubkey_len = ssl_read_u8(data, offset)? as usize;
     offset += 1;
-    let pubkey = ssl_parse_slice(
-        &packet_info.tls_client.data,
-        offset..offset + pubkey_len as usize,
-    )?;
+    let pubkey = ssl_parse_slice(data, offset..offset + pubkey_len)?;
 
     debug!("Client Key Exchange - PK: {pubkey:x?} ({pubkey_len})");
     Ok(())

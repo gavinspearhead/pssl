@@ -1,5 +1,5 @@
 use crate::errors::ParseErrorType::{Invalid_TLS_Packet, Invalid_packet_index};
-use crate::errors::Parse_error;
+use crate::errors::ParseError;
 use byteorder::{BigEndian, ByteOrder};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -23,7 +23,7 @@ where
     (start, end)
 }
 
-pub(crate) fn ssl_parse_slice<T>(packet: &[u8], range: T) -> Result<&[u8], Parse_error>
+pub(crate) fn ssl_parse_slice<T>(packet: &[u8], range: T) -> Result<&[u8], ParseError>
 where
     T: RangeBounds<usize>,
 {
@@ -32,10 +32,13 @@ where
     if start <= end && end <= packet.len() {
         Ok(&packet[start..end])
     } else {
-        Err(Parse_error::new(Invalid_packet_index, &format!(" {start}..{end}").to_string()))
+        Err(ParseError::new(
+            Invalid_packet_index,
+            &format!(" {start}..{end}").to_string(),
+        ))
     }
 }
-pub(crate) fn ssl_parse_slice_mut<T>(packet: &mut [u8], range: T) -> Result<&mut [u8], Parse_error>
+pub(crate) fn ssl_parse_slice_mut<T>(packet: &mut [u8], range: T) -> Result<&mut [u8], ParseError>
 where
     T: RangeBounds<usize>,
 {
@@ -44,60 +47,73 @@ where
     if start <= end && end <= packet.len() {
         Ok(&mut packet[start..end])
     } else {
-        Err(Parse_error::new(Invalid_packet_index, &format!(" {start}..{end}").to_string()))
+        Err(ParseError::new(
+            Invalid_packet_index,
+            &format!(" {start}..{end}").to_string(),
+        ))
     }
 }
 
-pub(crate) fn parse_ssl_str(rdata: &[u8]) -> Result<String, Parse_error> {
+pub(crate) fn parse_ssl_str(rdata: &[u8]) -> Result<String, ParseError> {
     if let Ok(x) = std::str::from_utf8(rdata) {
         Ok(x.to_owned())
     } else {
-        Err(Parse_error::new(Invalid_TLS_Packet, ""))
+        Err(ParseError::new(Invalid_TLS_Packet, ""))
     }
 }
 
-pub(crate) fn ssl_read_u64(packet: &[u8], offset: usize) -> Result<u64, Parse_error> {
+#[inline]
+pub(crate) fn ssl_read_u128(packet: &[u8], offset: usize) -> Result<u128, ParseError> {
+    let Some(r) = packet.get(offset..offset + 16) else {
+        return Err(ParseError::new(Invalid_packet_index, &offset.to_string()));
+    };
+    let val = BigEndian::read_u128(r);
+    Ok(val)
+}
+
+#[inline]
+pub(crate) fn ssl_read_u64(packet: &[u8], offset: usize) -> Result<u64, ParseError> {
     let Some(r) = packet.get(offset..offset + 8) else {
-        return Err(Parse_error::new(Invalid_packet_index, &offset.to_string()));
+        return Err(ParseError::new(Invalid_packet_index, &offset.to_string()));
     };
     let val = BigEndian::read_u64(r);
     Ok(val)
 }
-
-pub(crate) fn ssl_read_u48(packet: &[u8], offset: usize) -> Result<u64, Parse_error> {
+#[inline]
+pub(crate) fn ssl_read_u48(packet: &[u8], offset: usize) -> Result<u64, ParseError> {
     let Some(r) = packet.get(offset..offset + 6) else {
-        return Err(Parse_error::new(Invalid_packet_index, &offset.to_string()));
+        return Err(ParseError::new(Invalid_packet_index, &offset.to_string()));
     };
     let val = BigEndian::read_u48(r);
     Ok(val)
 }
-
-pub(crate) fn ssl_read_u24(packet: &[u8], offset: usize) -> Result<u32, Parse_error> {
+#[inline]
+pub(crate) fn ssl_read_u24(packet: &[u8], offset: usize) -> Result<u32, ParseError> {
     let Some(r) = packet.get(offset..offset + 3) else {
-        return Err(Parse_error::new(Invalid_packet_index, &offset.to_string()));
+        return Err(ParseError::new(Invalid_packet_index, &offset.to_string()));
     };
     let val = BigEndian::read_u24(r);
     Ok(val)
 }
-
-pub(crate) fn ssl_read_u16(packet: &[u8], offset: usize) -> Result<u16, Parse_error> {
+#[inline]
+pub(crate) fn ssl_read_u16(packet: &[u8], offset: usize) -> Result<u16, ParseError> {
     let Some(r) = packet.get(offset..offset + 2) else {
-        return Err(Parse_error::new(Invalid_packet_index, &offset.to_string()));
+        return Err(ParseError::new(Invalid_packet_index, &offset.to_string()));
     };
     let val = BigEndian::read_u16(r);
     Ok(val)
 }
-
-pub(crate) fn ssl_read_u8(packet: &[u8], offset: usize) -> Result<u8, Parse_error> {
+#[inline]
+pub(crate) fn ssl_read_u8(packet: &[u8], offset: usize) -> Result<u8, ParseError> {
     let Some(r) = packet.get(offset) else {
-        return Err(Parse_error::new(Invalid_packet_index, &offset.to_string()));
+        return Err(ParseError::new(Invalid_packet_index, &offset.to_string()));
     };
     Ok(*r)
 }
-
-pub(crate) fn ssl_read_u32(packet: &[u8], offset: usize) -> Result<u32, Parse_error> {
+#[inline]
+pub(crate) fn ssl_read_u32(packet: &[u8], offset: usize) -> Result<u32, ParseError> {
     let Some(r) = packet.get(offset..offset + 4) else {
-        return Err(Parse_error::new(Invalid_packet_index, &offset.to_string()));
+        return Err(ParseError::new(Invalid_packet_index, &offset.to_string()));
     };
     let val = BigEndian::read_u32(r);
     Ok(val)
@@ -112,22 +128,22 @@ pub(crate) fn base32hex_encode(input: &[u8]) -> String {
     output
 }
 
-pub(crate) fn parse_ipv4(data: &[u8]) -> Result<IpAddr, Parse_error> {
+pub(crate) fn parse_ipv4_addr(data: &[u8]) -> Result<IpAddr, ParseError> {
     let r: [u8; 4] = match data.try_into() {
         Ok(x) => x,
         Err(_) => {
-            return Err(Parse_error::new(Invalid_TLS_Packet, ""));
+            return Err(ParseError::new(Invalid_TLS_Packet, ""));
         }
     };
     let addr = Ipv4Addr::from(r);
     Ok(IpAddr::V4(addr))
 }
 
-pub(crate) fn parse_ipv6(data: &[u8]) -> Result<IpAddr, Parse_error> {
+pub(crate) fn parse_ipv6_addr(data: &[u8]) -> Result<IpAddr, ParseError> {
     let r: [u8; 16] = match data.try_into() {
         Ok(x) => x,
         Err(_) => {
-            return Err(Parse_error::new(Invalid_TLS_Packet, ""));
+            return Err(ParseError::new(Invalid_TLS_Packet, ""));
         }
     };
     let addr = Ipv6Addr::from(r);
@@ -143,37 +159,37 @@ mod tests {
 
     use crate::ssl_helper::{ssl_read_u16, ssl_read_u32, ssl_read_u64, ssl_read_u8};
 
-    use super::{parse_ipv4, parse_ipv6};
+    use super::{parse_ipv4_addr, parse_ipv6_addr};
 
     #[test]
     fn test_parse_ipv4() {
         assert_eq!(
-            parse_ipv4(&[192, 168, 178, 254]).unwrap(),
+            parse_ipv4_addr(&[192, 168, 178, 254]).unwrap(),
             Ipv4Addr::from_str("192.168.178.254").unwrap()
         );
         assert_eq!(
-            parse_ipv4(&[130, 89, 1, 1]).unwrap(),
+            parse_ipv4_addr(&[130, 89, 1, 1]).unwrap(),
             Ipv4Addr::from_str("130.89.1.1").unwrap()
         );
-        assert!(parse_ipv4(&[130, 89, 1]).is_err());
-        assert!(parse_ipv4(&[89, 1]).is_err());
+        assert!(parse_ipv4_addr(&[130, 89, 1]).is_err());
+        assert!(parse_ipv4_addr(&[89, 1]).is_err());
     }
     #[test]
     fn test_parse_ipv6() {
         assert_eq!(
-            parse_ipv6(&[
+            parse_ipv6_addr(&[
                 0xfe, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x1a, 0xc0, 0x4d, 0xff, 0xfe, 0xaf, 0x86,
                 0x31
             ])
             .unwrap(),
             Ipv6Addr::from_str("fe80:0:0:0:1ac0:4dff:feaf:8631").unwrap()
         );
-        assert!(parse_ipv6(&[
+        assert!(parse_ipv6_addr(&[
             0xfe, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x1a, 0xc0, 0x4d, 0xff, 0xfe, 0xaf, 0x86, 0x31
         ])
         .is_err());
         assert!(
-            parse_ipv6(&[0x0, 0x0, 0x0, 0x1a, 0xc0, 0x4d, 0xff, 0xfe, 0xaf, 0x86, 0x31]).is_err()
+            parse_ipv6_addr(&[0x0, 0x0, 0x0, 0x1a, 0xc0, 0x4d, 0xff, 0xfe, 0xaf, 0x86, 0x31]).is_err()
         );
     }
 
@@ -244,7 +260,7 @@ mod tests {
 
 pub fn join_u16(list: &[u16]) -> String {
     list.iter()
-        .map(std::string::ToString::to_string)
+        .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("-")
 }
@@ -252,7 +268,7 @@ pub fn join_u16(list: &[u16]) -> String {
 // Helper to join u7 lists with '-'
 pub fn join_u8(list: &[u8]) -> String {
     list.iter()
-        .map(std::string::ToString::to_string)
+        .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("-")
 }

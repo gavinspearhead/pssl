@@ -64,7 +64,6 @@ pub enum TlsExtensionTypeValue {
     TLMSPProxying = 37,
     TLMSPDelegate = 38,
     SupportedEktCiphers = 39,
-
     PreSharedKey = 41,
     EarlyData = 42,
     SupportedVersions = 43,
@@ -86,10 +85,13 @@ pub enum TlsExtensionTypeValue {
     SequenceNumberEncryptionAlgorithms = 60,
     RRC = 61,
     TlsFlags = 62,
+    NextProtocol = 0x3374,
     EchOuterExtensions = 64768,
     EncryptedClientHello = 65037,
     RenegotiationInfo = 65281,
-
+    ApplicationLayerProtocolSettings = 0x4469,
+    ApplicationLayerProtocolSettingsNew = 0x44cd,
+    ChannelId = 0x754f,
     #[default]
     Unknown = 0xFFFF,
 }

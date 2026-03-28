@@ -1,6 +1,8 @@
+use serde::Serialize;
+use serde::Deserialize;
 use strum_macros::{EnumIter, EnumString};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, EnumIter, Serialize, Deserialize,Ord, PartialOrd, Hash)]
 #[repr(u16)]
 pub enum TlsHandshakeType {
     ClientHello = 1,         // 1
@@ -19,6 +21,7 @@ pub enum TlsHandshakeType {
 }
 
 impl TlsHandshakeType {
+    #[must_use]
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::ClientHello,

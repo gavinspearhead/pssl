@@ -2,54 +2,6 @@ use crate::ssl_helper::{filter_grease, is_grease, join_u16, join_u8, truncated_h
 use crate::TLS_Protocol;
 use std::fmt::Write;
 
-fn first_and_last(s: &str) -> String {
-    let mut chars = s.chars();
-
-    // Get the first character
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-
-    // Get the last character (if it exists)
-    match chars.next_back() {
-        Some(last) => format!("{first}{last}"),
-        None => first.to_string(), // Only one character existed
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_first_and_last_empty() {
-        assert_eq!(first_and_last(""), "");
-    }
-
-    #[test]
-    fn test_first_and_last_single_char() {
-        assert_eq!(first_and_last("h"), "h");
-        assert_eq!(first_and_last("z"), "z");
-    }
-
-    #[test]
-    fn test_first_and_last_two_chars() {
-        assert_eq!(first_and_last("hi"), "hi");
-    }
-
-    #[test]
-    fn test_first_and_last_multiple_chars() {
-        assert_eq!(first_and_last("hello"), "ho");
-        assert_eq!(first_and_last("rustacean"), "rn");
-    }
-
-    #[test]
-    fn test_first_and_last_unicode() {
-        // Testing with multi-byte characters
-        assert_eq!(first_and_last("🦀"), "🦀");
-        assert_eq!(first_and_last("🚀rust🦀"), "🚀🦀");
-    }
-}
 /// Check if a byte is ASCII alphanumeric per JA4 rules
 #[inline]
 fn is_ascii_alnum(b: u8) -> bool {
@@ -111,6 +63,7 @@ mod tests_alpns {
         assert_eq!(ja4_normalize_alpn(&[b'h', b'2']), ("h2"));
         assert_eq!(ja4_normalize_alpn(&[b'h', b'.', b'2']), ("h2"));
         assert_eq!(ja4_normalize_alpn(&[]), ("00"));
+        assert_eq!(ja4_normalize_alpn(&[b'h']), ("hh"));
         assert_eq!(
             ja4_normalize_alpn(&[0x68, 0x74, 0x74, 0x70, 0x2f, 0x31, 0x2e, 0x31]),
             ("h1")
@@ -231,11 +184,7 @@ pub fn compute_ja4_server_fingerprint(
     }
     let mut filtered_exts: Vec<u16> = exts.iter().filter(|&&v| !is_grease(v)).copied().collect();
     let _ = write!(ja4_string, "{:02}", filtered_exts.len().min(99));
-    let _ = write!(
-        ja4_string,
-        "{:02}",
-        first_and_last(if alpn.is_empty() { "00" } else { alpn })
-    );
+    let _ = write!(ja4_string, "{:02}", ja4_normalize_alpn(alpn.as_bytes()));
     let _ = write!(ja4_string, "_{cipher:04x}");
     //debug!( "JA4S -- {} {} {} {:x}", ja4_string, version, exts.len(), cipher );
     filtered_exts.sort_unstable();

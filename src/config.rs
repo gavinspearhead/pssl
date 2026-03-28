@@ -5,7 +5,7 @@ use tracing::error;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Config {
-    pub interface: String,
+    pub interface: Vec<String>,
     pub filter: String,
     pub output: String,
     pub output_type: String,
@@ -48,7 +48,7 @@ pub struct Config {
 impl Config {
     pub(crate) fn new() -> Config {
         Config {
-            interface: String::new(),
+            interface: Vec::new(),
             filter: String::new(),
             output: String::new(),
             output_type: String::new(),
@@ -150,6 +150,9 @@ pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
         .arg(
             arg!(-i --interface <VALUE>)
                 .required(false)
+                .value_delimiter(',')
+                .num_args(1..)
+                .value_parser(value_parser!(String))
                 .long_help("Interface to listen on for packet capture"),
         )
         .arg(
@@ -317,7 +320,7 @@ pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
                     let err_msg =
                         format!("Failed to parse config file: {} {}", config.config_file, e);
                     error!("{err_msg}");
-                    exit(-1);
+                    exit(1);
                 }
             }
         }
@@ -339,10 +342,16 @@ pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
         .get_one::<String>("path")
         .unwrap_or(&empty_str)
         .clone_into(pcap_path);
-    config.interface = matches
-        .get_one::<String>("interface")
-        .unwrap_or(&config.interface)
-        .clone();
+    let interfaces: Vec<String> = matches
+        .get_many::<String>("interface")
+        .unwrap_or_default() // Returns an empty iterator if arg is missing
+        .cloned() // Clone each &String to String
+        .collect();
+
+    if !interfaces.is_empty() {
+        config.interface = interfaces;
+    }
+
     config.filter = matches
         .get_one::<String>("filter")
         .unwrap_or(&config.filter)

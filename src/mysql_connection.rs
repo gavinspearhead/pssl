@@ -5,7 +5,7 @@ use std::process::exit;
 use tracing::{debug, error};
 
 use crate::config::Config;
-use crate::packet_info::Packet_info;
+use crate::packet_info::PacketInfo;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Mysql_connection {
@@ -36,7 +36,7 @@ impl Mysql_connection {
             }
         }
     }
-    pub fn insert_or_update_record(&mut self, record: &Packet_info) {
+    pub fn insert_or_update_record(&mut self, record: &PacketInfo) {
         let i = record;
         let ts = i.timestamp.timestamp();
         let q = r"INSERT INTO pssl (ip, port, host, version, cipher, curve, last_seen, first_seen, ja4s, count, asn, asn_owner, domain, prefix, protocol)
