@@ -42,6 +42,7 @@ pub(crate) fn parse_tcp(
     let dst_port = ssl_read_u16(packet, 2)?;
     let seq_nr = ssl_read_u32(packet, 4)?;
 
+//    debug!("{source_ip} {dest_ip} {src_port} {dst_port} {seq_nr}" );
     // Header length is the high 4 bits of byte 12, multiplied by 4
     let header_len = (ssl_read_u8(packet, 12)? >> 4) as usize * 4;
     if header_len < TCP_MIN_PACKET_LEN {
@@ -63,7 +64,6 @@ pub(crate) fn parse_tcp(
         .into());
     }
     let flags = ssl_read_u8(packet, 13)?;
-
     if flags & SYN_FLAG != 0 {
         return handle_syn_packet(
             packet_info_list,
@@ -130,15 +130,21 @@ fn handle_syn_packet(
     source_ip: &IpAddr,
     dest_ip: &IpAddr,
     ack_flag: bool,
+
 ) -> Result<(), Box<dyn Error>> {
+    //debug!( "setting started for ({source_ip},{dest_ip},{sp},{dp}) {ack_flag}  " );
     let (client_ip, server_ip, client_port, server_port, is_server_msg) =
-        if config.tls_ports.contains(&dp) && ack_flag {
+        if config.tls_ports.contains(&dp) && !ack_flag {
+            //debug!("C->S");
             (source_ip, dest_ip, sp, dp, false)
-        } else if config.tls_ports.contains(&sp) && !ack_flag {
+        } else if config.tls_ports.contains(&sp) && ack_flag {
+           // debug!("S->C");
             (dest_ip, source_ip, dp, sp, true)
         } else {
+            //debug!("not TLS");
             return Ok(());
         };
+    //debug!("{client_ip} {server_ip} {client_port} {server_port} {is_server_msg} ");
     let packet_info = packet_info_list
         .packets
         .entry((*client_ip, *server_ip, client_port, server_port))
@@ -179,7 +185,7 @@ fn handle_fin_packet(
     };
     if let Entry::Occupied(mut p) = packet_info_list.packets.entry(key) {
         let packet_data = p.get_mut();
-        //        debug!( "setting done for ({source_ip},{dest_ip},{sp},{dp}) {:?}", packet_data );
+        //debug!( "setting done for ({source_ip},{dest_ip},{sp},{dp}) {:?}", packet_data );
         finalize_server(packet_data, statistics)?;
         finalize_client(packet_data, statistics)?;
     }

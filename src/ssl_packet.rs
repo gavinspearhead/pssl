@@ -58,7 +58,7 @@ fn parse_udp(
         )
     } else if (config.dtls_ports.contains(&dp) || config.dtls_ports.contains(&sp)) && config.dtls {
         let data = ssl_parse_slice_mut(packet, UDP_MIN_PACKET_LEN..)?;
-        debug!("dtls packet: {:?} ", &data[..8].to_vec());
+        //debug!("dtls packet: {:?} ", &data[..8].to_vec());
         parse_dtls(
             data,
             packet_info_list,
@@ -137,6 +137,7 @@ pub(crate) fn parse_ipv4(
     let next_header = packet[9];
     let dest_ip = IpAddr::V4(dst);
     let source_ip = IpAddr::V4(src);
+  //  debug!("{source_ip} -> {dest_ip} len: {len} ihl: {ihl} next_header: {next_header:x}");
     //    packet_info.set_ip_len(len);
     parse_tunneling(
         &mut packet[ihl..ihl + len],

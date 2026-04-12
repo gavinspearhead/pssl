@@ -390,11 +390,9 @@ pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
         config.quic = false;
     }
 
-    config.daemon = *matches.get_one::<bool>("daemon").unwrap_or(&config.daemon);
-    config.debug = *matches.get_one::<bool>("debug").unwrap_or(&config.debug);
-    config.promisc = *matches
-        .get_one::<bool>("promisc")
-        .unwrap_or(&config.promisc);
+    if matches.get_flag("daemon") { config.daemon = matches.get_flag("daemon") ; }
+    if matches.get_flag("debug") { config.debug = matches.get_flag("debug") ; }
+    if matches.get_flag("promisc") { config.promisc = matches.get_flag("promisc"); }
     config.toplistsize = *matches
         .get_one::<usize>("toplistsize")
         .unwrap_or(&config.toplistsize);

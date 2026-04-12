@@ -65,7 +65,7 @@ use crate::live_dump::Live_dump;
 use crate::mysql_connection::create_database;
 use crate::packet_info::PacketInfoList;
 use crate::packet_queue::Packet_Queue;
-use crate::ssl_packet::{parse_eth, parse_ipv4, TlsSupportedGroup, parse_ipv6};
+use crate::ssl_packet::{parse_eth, parse_ipv4, parse_ipv6, TlsSupportedGroup};
 use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
 use crate::tls_cipher_suites::{TlsCipherSuite, TlsCipherSuiteValue};
@@ -109,7 +109,11 @@ struct Args {
 
 fn packet_loop<T: Activated + 'static>(cap: &mut Capture<T>, packet_queue: &Packet_Queue) {
     let link_type = cap.get_datalink();
-    if link_type != Linktype::ETHERNET && link_type != Linktype(12) && link_type != Linktype::RAW && link_type != Linktype(14) {
+    if link_type != Linktype::ETHERNET
+        && link_type != Linktype(12)
+        && link_type != Linktype::RAW
+        && link_type != Linktype(14)
+    {
         error!("Not ethernet {link_type:?}");
         exit(1);
     }
@@ -148,7 +152,9 @@ fn parse_tls_packet(
             Some((mut packet, ts, link_type)) => {
                 let result = if link_type == Linktype::ETHERNET {
                     parse_eth(&mut packet, packet_info_list, config, ts, &mut stats.lock())
-                } else if link_type == Linktype(12) || link_type == Linktype::RAW&& link_type != Linktype(14)  {
+                } else if link_type == Linktype(12)
+                    || link_type == Linktype::RAW && link_type != Linktype(14)
+                {
                     if packet.is_empty() {
                         debug!("Empty packet for linktype {link_type:?}");
                         stats.lock().errors += 1;
@@ -165,7 +171,7 @@ fn parse_tls_packet(
                     Ok(())
                 };
                 if let Err(error) = result {
-                    debug!("{error:?}");
+                    debug!("TLS Parse error: {error:?}");
                     stats.lock().errors += 1;
                 }
             }
@@ -229,7 +235,7 @@ fn poll(
 
             // Then remove them and act on the removed records
             for k in to_remove {
-                //debug!("Removing {:?} from packet_info", k);
+                debug!("Removing {:?} from packet_info", k);
 
                 if let Some(mut p1) = packet_info.packets.remove(&k) {
                     update_stats(&mut stats.lock(), &p1);
@@ -342,11 +348,8 @@ fn is_valid_session(packet_info: &PacketInfo) -> bool {
         packet_info.tls_client.packet_count > 0 || packet_info.tls_server.packet_count > 0;
     let has_tls_data =
         packet_info.tls_server.version != 0 || !packet_info.tls_client.versions.is_empty();
-
+    debug!("has_packets: {has_packets} has_tls_data: {has_tls_data}");
     if !has_packets || !has_tls_data {
-        return false;
-    }
-    if packet_info.tls_client.sni.is_empty() || packet_info.tls_server.version == 0 {
         return false;
     }
     true
@@ -373,12 +376,14 @@ fn export_session(
             file.write_all(data.as_bytes()).expect("Write failed");
         }
     }
-
-    if let Some(ref mut db) = database_conn {
-        db.insert_or_update_record(packet_info);
+    if !packet_info.tls_client.sni.is_empty() {
+        if let Some(ref mut db) = database_conn {
+            db.insert_or_update_record(packet_info);
+        }
     }
 
     if config.output == "-" {
+       // debug!("{packet_info}");
         println!("{packet_info}");
     }
 }
@@ -496,7 +501,7 @@ fn capture_from_interface(
             let h = s.spawn(|| {
                 if let Err(e) = i.filter(&config.filter, false) {
                     error!("Cannot apply filter {}: {e}", config.filter);
-                    exit(-1);
+                    exit(1);
                 }
                 packet_loop(i, packet_queue);
             });
@@ -625,7 +630,7 @@ fn main() {
                 Ok(x) => x,
                 Err(e) => {
                     error!("Cannot import file '{}' {e}", config.import_stats);
-                    exit(-1);
+                    exit(1);
                 }
             },
         ))
