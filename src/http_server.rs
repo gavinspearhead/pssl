@@ -5,6 +5,7 @@ use actix_web::{web, App, HttpResponse, HttpServer, Responder};
 use log::debug;
 use parking_lot::Mutex;
 use std::sync::Arc;
+use chrono::{DateTime, Utc};
 
 async fn get_version() -> impl Responder {
     HttpResponse::Ok().json(VERSION)
@@ -64,6 +65,16 @@ async fn get_config(config: web::Data<Config>) -> impl Responder {
     HttpResponse::Ok().json(&config_copy)
 }
 
+async fn get_uptime(start_time: web::Data<DateTime<Utc>>) -> impl Responder {
+    let uptime = Utc::now().signed_duration_since(**start_time.clone());
+    let days = uptime.num_days();
+    let hours = uptime.num_hours() % 24;
+    let minutes = uptime.num_minutes() % 60;
+    let seconds = uptime.num_seconds() % 60;
+    let uptime_str = format!("{} days, {} hours, {} minutes, {} seconds", days, hours, minutes, seconds);
+    HttpResponse::Ok().json(uptime_str)
+}
+
 async fn get_endpoints() -> impl Responder {
     let endpoints = vec![
         "/",
@@ -80,7 +91,7 @@ async fn get_endpoints() -> impl Responder {
     HttpResponse::Ok().json(endpoints)
 }
 #[actix_web::main]
-pub(crate) async fn listen(stats: &Arc<Mutex<Statistics>>, config: &Config) -> std::io::Result<()> {
+pub(crate) async fn listen(stats: &Arc<Mutex<Statistics>>, config: &Config, start_time: DateTime<Utc>) -> std::io::Result<()> {
     if config.http_server.is_empty() || config.http_port == 0 {
         return Ok(());
     }
@@ -92,6 +103,7 @@ pub(crate) async fn listen(stats: &Arc<Mutex<Statistics>>, config: &Config) -> s
         App::new()
             .app_data(web::Data::new(stats_clone.clone())) // Share statistics across handlers
             .app_data(web::Data::new(config_cloned.clone())) // Create new Data wrapper on each call
+            .app_data(web::Data::new(start_time.clone())) // Create new Data wrapper on each call
             .route("/signatures", web::get().to(get_signature_algorithms))
             .route("/curves", web::get().to(get_curves))
             .route("/ciphers", web::get().to(get_possible_ciphers))
@@ -104,6 +116,7 @@ pub(crate) async fn listen(stats: &Arc<Mutex<Statistics>>, config: &Config) -> s
             .route("/destinations", web::get().to(get_destinations))
             .route("/config", web::get().to(get_config))
             .route("/version", web::get().to(get_version))
+            .route("/uptime", web::get().to(get_uptime))
             .route("/", web::get().to(get_endpoints))
     })
     .bind(format!("{}:{}", config.http_server, config.http_port))?

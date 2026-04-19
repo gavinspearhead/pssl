@@ -14,7 +14,6 @@ pub use crate::tls_groups::TlsSupportedGroup;
 use chrono::{DateTime, Utc};
 use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use tracing::debug;
 
 const UDP_MIN_PACKET_LEN: usize = 8;
 const IPV4_MIN_PACKET_LEN: usize = 20;

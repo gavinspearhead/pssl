@@ -1,3 +1,4 @@
+use std::cmp::PartialEq;
 use crate::errors::ParseErrorType::Invalid_TLS_Packet;
 use crate::errors::ParseError;
 use crate::ja4::{
@@ -20,7 +21,225 @@ pub use crate::tls_groups::TlsSupportedGroup;
 use crate::tls_handshake_types::TlsHandshakeType;
 use crate::tls_signature_hash_algorithms::TlsSignatureScheme;
 use std::error::Error;
+use std::fmt::Display;
+use serde::{Deserialize, Serialize};
+use strum_macros::{EnumIter, EnumString, FromRepr, IntoStaticStr};
 use tracing::debug;
+
+
+#[repr(u8)]
+#[derive(Debug, PartialEq, Eq, Hash)]
+
+enum TLS_Alert_Level {
+    Warning = 1,
+    Fatal = 2,
+}
+
+impl Display for TLS_Alert_Level {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TLS_Alert_Level::Warning => write!(f, "Warning"),
+            TLS_Alert_Level::Fatal => write!(f, "Fatal"),
+        }
+    }
+}
+
+impl From<TLS_Alert_Level> for u8 {
+    fn from(level: TLS_Alert_Level) -> Self {
+        level as u8
+    }
+}
+
+impl From<u8> for TLS_Alert_Level {
+    fn from(level: u8) -> Self {
+        match level {
+            1 => TLS_Alert_Level::Warning,
+            2 => TLS_Alert_Level::Fatal,
+            _ => panic!("Invalid TLS_Alert_Level"),
+        }
+    }
+}
+
+#[derive(
+    EnumIter,
+    EnumString,
+    FromRepr,
+    IntoStaticStr,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Ord,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    Hash,
+)]
+#[repr(u8)]
+pub enum TLS_Alert_Description {
+    CloseNotify = 0,
+    UnexpectedMessage = 10,
+    BadRecordMac = 20,
+    DecompressionFailure = 30,
+    HandshakeFailure = 40,
+    NoCertificate = 41,
+    BadCertificate = 42,
+    UnsupportedCertificate = 43,
+    CertificateRevoked = 44,
+    CertificateExpired = 45,
+    CertificateUnknown = 46,
+    IllegalParameter = 47,
+    UnknownCA = 48,
+    AccessDenied = 49,
+    DecodeError = 50,
+    DecryptError = 51,
+    ExportRestriction = 60,
+    ProtocolVersion = 70,
+    InsufficientSecurity = 71,
+    InternalError = 80,
+    UserCanceled = 90,
+    NoRenegotiation = 100,
+    UnsupportedExtension = 110,
+    CertificateUnobtainable = 111,
+    UnrecognizedName = 112,
+    BadCertificateStatusResponse = 113,
+    BadCertificateHashValue = 114,
+    UnknownPSKIdentity = 115,
+    UnknownExtension = 116,
+    CertificatesUnknown = 117,
+    CertificatesRejected = 118,
+    CertificateInvalid = 119,
+    IllegalCertificate = 120,
+    UnknownRootCA = 121,
+    UserCertificateInvalid = 122,
+    CertificateRevokedUnknown = 123,
+    CertificateExpiredUnknown = 124,
+    CertificateRequired = 125,
+    UnknownPSKIdentityUnknown = 126,
+    UnrecognizedCertificateIssuer = 127,
+    CertificatesExpired = 128,
+    CertificatesNotYetValid = 129,
+    InappropriateFallback = 130,
+    IncorrectCertificateUsage = 131,
+    CertificateUnknownAuthority = 132,
+    CertificateAccessDenied = 133,
+    CertificateVerifyFailed = 134,
+    CertificateSelfSigned = 135,
+    CertificateChainTooLong = 136,
+    InvalidCertificate = 137,
+    UnknownExtensionType = 138,
+    UnsupportedCertificateExtension = 139,
+    CertificateUnobtainableNonCA = 140,
+    UnrecognizedNameExtension = 141,
+    ClientAuthCertificateRequired = 142,
+    NoRenegotiationSupported = 143,
+    InvalidCertificateStatusResponse = 144,
+    UnsupportedExtensionType = 145,
+    CertificateRevokedUnknownCA = 146,
+    CertificateExpiredUnknownCA = 147,
+    NameConstraintViolation = 148,
+    CertificateUnableToGetIssuerCertificate = 149,
+    UnrecognizedCertificateIssuerType = 150,
+    UseNotSupported = 160,
+    UserSignatureRequired = 161,
+    UserNotVerified = 162,
+    CertificateRevokedByIssuer = 163,
+    CertificateExpiredByIssuer = 164,
+    CertificateUnknownIssuer = 165,
+    Reserved = 255,
+}
+
+impl Display for TLS_Alert_Description {
+   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s: &'static str = self.into();
+        write!(f, "{s}")
+    }
+}
+
+impl From<TLS_Alert_Description> for u8 {
+    fn from(desc: TLS_Alert_Description) -> Self {
+        desc as u8
+    }
+}
+
+impl From<u8> for TLS_Alert_Description {
+    fn from(desc: u8) -> Self {
+        match desc {
+            0 => TLS_Alert_Description::CloseNotify,
+            10 => TLS_Alert_Description::UnexpectedMessage,
+            20 => TLS_Alert_Description::BadRecordMac,
+            30 => TLS_Alert_Description::DecompressionFailure,
+            40 => TLS_Alert_Description::HandshakeFailure,
+            41 => TLS_Alert_Description::NoCertificate,
+            42 => TLS_Alert_Description::BadCertificate,
+            43 => TLS_Alert_Description::UnsupportedCertificate,
+            44 => TLS_Alert_Description::CertificateRevoked,
+            45 => TLS_Alert_Description::CertificateExpired,
+            46 => TLS_Alert_Description::CertificateUnknown,
+            47 => TLS_Alert_Description::IllegalParameter,
+            48 => TLS_Alert_Description::UnknownCA,
+            49 => TLS_Alert_Description::AccessDenied,
+            50 => TLS_Alert_Description::DecodeError,
+            51 => TLS_Alert_Description::DecryptError,
+            60 => TLS_Alert_Description::ExportRestriction,
+            70 => TLS_Alert_Description::ProtocolVersion,
+            71 => TLS_Alert_Description::InsufficientSecurity,
+            80 => TLS_Alert_Description::InternalError,
+            90 => TLS_Alert_Description::UserCanceled,
+            100 => TLS_Alert_Description::NoRenegotiation,
+            110 => TLS_Alert_Description::UnsupportedExtension,
+            111 => TLS_Alert_Description::CertificateUnobtainable,
+            112 => TLS_Alert_Description::UnrecognizedName,
+            113 => TLS_Alert_Description::BadCertificateStatusResponse,
+            114 => TLS_Alert_Description::BadCertificateHashValue,
+            115 => TLS_Alert_Description::UnknownPSKIdentity,
+            116 => TLS_Alert_Description::UnknownExtension,
+            117 => TLS_Alert_Description::CertificatesUnknown,
+            118 => TLS_Alert_Description::CertificatesRejected,
+            119 => TLS_Alert_Description::CertificateInvalid,
+            120 => TLS_Alert_Description::IllegalCertificate,
+            121 => TLS_Alert_Description::UnknownRootCA,
+            122 => TLS_Alert_Description::UserCertificateInvalid,
+            123 => TLS_Alert_Description::CertificateRevokedUnknown,
+            124 => TLS_Alert_Description::CertificateExpiredUnknown,
+            125 => TLS_Alert_Description::CertificateRequired,
+            126 => TLS_Alert_Description::UnknownPSKIdentityUnknown,
+            127 => TLS_Alert_Description::UnrecognizedCertificateIssuer,
+            128 => TLS_Alert_Description::CertificatesExpired,
+            129 => TLS_Alert_Description::CertificatesNotYetValid,
+            130 => TLS_Alert_Description::InappropriateFallback,
+            131 => TLS_Alert_Description::IncorrectCertificateUsage,
+            132 => TLS_Alert_Description::CertificateUnknownAuthority,
+            133 => TLS_Alert_Description::CertificateAccessDenied,
+            134 => TLS_Alert_Description::CertificateVerifyFailed,
+            135 => TLS_Alert_Description::CertificateSelfSigned,
+            136 => TLS_Alert_Description::CertificateChainTooLong,
+            137 => TLS_Alert_Description::InvalidCertificate,
+            138 => TLS_Alert_Description::UnknownExtensionType,
+            139 => TLS_Alert_Description::UnsupportedCertificateExtension,
+            140 => TLS_Alert_Description::CertificateUnobtainableNonCA,
+            141 => TLS_Alert_Description::UnrecognizedNameExtension,
+            142 => TLS_Alert_Description::ClientAuthCertificateRequired,
+            143 => TLS_Alert_Description::NoRenegotiationSupported,
+            144 => TLS_Alert_Description::InvalidCertificateStatusResponse,
+            145 => TLS_Alert_Description::UnsupportedExtensionType,
+            146 => TLS_Alert_Description::CertificateRevokedUnknownCA,
+            147 => TLS_Alert_Description::CertificateExpiredUnknownCA,
+            148 => TLS_Alert_Description::NameConstraintViolation,
+            149 => TLS_Alert_Description::CertificateUnableToGetIssuerCertificate,
+            150 => TLS_Alert_Description::UnrecognizedCertificateIssuerType,
+            160 => TLS_Alert_Description::UseNotSupported,
+            161 => TLS_Alert_Description::UserSignatureRequired,
+            162 => TLS_Alert_Description::UserNotVerified,
+            163 => TLS_Alert_Description::CertificateRevokedByIssuer,
+            164 => TLS_Alert_Description::CertificateExpiredByIssuer,
+            165 => TLS_Alert_Description::CertificateUnknownIssuer,
+            _ => TLS_Alert_Description::Reserved,
+        }
+    }
+}
+
 
 fn parse_sni_extension(data: &[u8], tls_data: &mut TlsExtensionData) -> Result<(), Box<dyn Error>> {
     let mut cursor = 2;
@@ -405,7 +624,7 @@ fn parse_client_hello(
             )
             .into());
     }
-    //debug!("ciphersuite length:{}", cipher_suite_len);
+    //debug!("cipher suite length:{}", cipher_suite_len);
     offset += 2;
     let mut cipher_list = Vec::new();
     for _ in 0..cipher_suite_len / 2 {
@@ -477,10 +696,10 @@ fn parse_client_hello(
         .iter()
         .map(|v| TlsSupportedGroup::from_u16(*v))
         .collect();
-    /*  debug!("cipherlist: {:?} ", cipher_list);
+    /*  debug!("cipher list: {:?} ", cipher_list);
     debug!("ext list: {:?} ", ext_list);
-    debug!("grouplist: {:?} ", group_list);
-    debug!("pointlist: {:?} ", point_list);
+    debug!("group list: {:?} ", group_list);
+    debug!("point list: {:?} ", point_list);
     debug!("alpn list: {:?} ", alpn_list);
     debug!("sni: {:?} ", sni);
     debug!("version: {:?}", client_hello_version);
@@ -545,16 +764,16 @@ pub(crate) fn parse_tls_handshake(
                 //   debug!("finished");
             }
             TlsHandshakeType::KeyUpdate => {
-                //  debug!("key update");
+                // debug!("key update");
             }
             TlsHandshakeType::NewSessionTicket => {
-                //  debug!("new session ticket");
+                // debug!("new session ticket");
             }
             TlsHandshakeType::ServerHelloDone => {
-                //  debug!("server hello done");
+                // debug!("server hello done");
             }
             TlsHandshakeType::ClientKeyExchange => {
-                //  debug!("client key exchange");
+                // debug!("client key exchange");
             }
             TlsHandshakeType::ServerKeyExchange => {
                 // key exchange // TLS 1.2 only
@@ -573,6 +792,8 @@ pub(crate) fn parse_tls_handshake(
     Ok(())
 }
 const TLS_RECORD_HEADER_LEN: usize = 5;
+
+
 pub fn parse_ssl(
     is_client: bool,
     packet_info: &mut PacketInfo,
@@ -605,9 +826,20 @@ pub fn parse_ssl(
                 return Ok(());
             }
 
+            TlsRecordContentType::Alert => {
+                let level = TLS_Alert_Level::from(ssl_read_u8(&packet, offset)?);
+                let description = TLS_Alert_Description::from(ssl_read_u8(&packet, offset + 1 )?);
+                if level == TLS_Alert_Level::Fatal {
+                    packet_info.tls_server.done = true;
+                    packet_info.tls_client.done = true;
+
+                }
+                *statistics.tls_alerts.entry(description)
+                    .or_insert(0) += 1;
+                debug!("TLS Alert: Level {}; Description {}", level, description);
+            }
             // known but ignored (for now)
-            TlsRecordContentType::Alert
-            | TlsRecordContentType::Heartbeat
+             TlsRecordContentType::Heartbeat
             | TlsRecordContentType::Tls12Cid
             | TlsRecordContentType::Ack
             | TlsRecordContentType::ReturnRoutabilityCheck => {}

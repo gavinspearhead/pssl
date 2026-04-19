@@ -16,6 +16,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::{fs::File, io::BufReader};
 use tracing::debug;
+use crate::ssl_tls::TLS_Alert_Description;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
@@ -49,6 +50,8 @@ pub struct Statistics {
     pub signature_algorithms: HashMap<TlsSignatureScheme, u128>,
     #[serde(serialize_with = "ordered_map_value")]
     pub client_signature_algorithms: HashMap<TlsSignatureScheme, u128>,
+    #[serde(serialize_with = "ordered_map_value")]
+    pub tls_alerts: HashMap<TLS_Alert_Description, u128>,
 
     //#[serde(deserialize_with = "deserialize_ignore_any")]
     pub sources: Rank<IpAddr>,
@@ -93,6 +96,7 @@ impl Statistics {
             client_tls_versions: HashMap::new(),
             server_extensions: HashMap::new(),
             client_extensions: HashMap::new(),
+            tls_alerts: HashMap::new(),
             alpns: HashMap::new(),
             ja3s: Rank::new(toplistsize),
             ja3c: Rank::new(toplistsize),

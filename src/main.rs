@@ -482,6 +482,7 @@ fn capture_from_interface(
     stats: &Arc<Mutex<Statistics>>,
     packet_queue: &Packet_Queue,
     mut cap_in: Vec<Capture<Active>>,
+    start_time: DateTime<Utc>,
 ) {
     debug!("Listening on interface {:?}", config.interface);
     let (_pq_tx, pq_rx) = mpsc::channel();
@@ -492,7 +493,7 @@ fn capture_from_interface(
     thread::scope(|s| {
         let handle_poll = s.spawn(|| poll(packet_queue, config, pq_rx, stats));
         let handle_http = s.spawn(|| {
-            let _ = listen(stats, config);
+            let _ = listen(stats, config, start_time);
         });
         let handle_stats_dump = s.spawn(|| stats_dump(config, stats));
         let handle_cleanup = s.spawn(|| cleanup_task(config));
@@ -526,6 +527,7 @@ fn run(
     cap_in: Option<Vec<Capture<Active>>>,
     pcap_path: &str,
     stats: &Arc<Mutex<Statistics>>,
+    start_time: DateTime<Utc>,
 ) {
     let packet_queue = Packet_Queue::new();
     if !pcap_path.is_empty() {
@@ -535,11 +537,12 @@ fn run(
             error!("Something wrong with the capture");
             exit(-1);
         };
-        capture_from_interface(config, stats, &packet_queue, cap);
+        capture_from_interface(config, stats, &packet_queue, cap, start_time);
     }
 }
 
 fn main() {
+    let start_time = Utc::now();
     let mut config = Config::new();
     let mut pcap_path = String::new();
     let layers = vec![fmt::Layer::default().boxed()];
@@ -651,7 +654,7 @@ fn main() {
         match daemon.start() {
             Ok(()) => {
                 debug!("Daemonised");
-                run(&config, cap, &pcap_path, &stats);
+                run(&config, cap, &pcap_path, &stats, start_time);
             }
             Err(e) => {
                 error!("Error daemonising: {}", e);
@@ -660,6 +663,6 @@ fn main() {
         }
     } else {
         debug!("NOT Daemonising");
-        run(&config, cap, &pcap_path, &stats);
+        run(&config, cap, &pcap_path, &stats, start_time);
     }
 }
