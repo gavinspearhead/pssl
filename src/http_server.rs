@@ -78,14 +78,15 @@ async fn get_uptime(start_time: web::Data<DateTime<Utc>>) -> impl Responder {
 async fn get_endpoints() -> impl Responder {
     let endpoints = vec![
         "/",
-        "/signatures",
-        "/curves",
         "/ciphers",
+        "/client_tls_versions",
+        "/config",
+        "/curves",
+        "/destinations",
+        "/signatures",
         "/stats",
         "/tls_versions",
-        "/client_tls_versions",
-        "/destinations",
-        "/config",
+        "/uptime",
         "/version",
     ];
     HttpResponse::Ok().json(endpoints)

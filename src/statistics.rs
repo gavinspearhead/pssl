@@ -16,7 +16,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::{fs::File, io::BufReader};
 use tracing::debug;
-use crate::ssl_tls::TLS_Alert_Description;
+use crate::tls_alert::TlsAlertDescription;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
@@ -51,7 +51,7 @@ pub struct Statistics {
     #[serde(serialize_with = "ordered_map_value")]
     pub client_signature_algorithms: HashMap<TlsSignatureScheme, u128>,
     #[serde(serialize_with = "ordered_map_value")]
-    pub tls_alerts: HashMap<TLS_Alert_Description, u128>,
+    pub tls_alerts: HashMap<TlsAlertDescription, u128>,
 
     //#[serde(deserialize_with = "deserialize_ignore_any")]
     pub sources: Rank<IpAddr>,
@@ -66,8 +66,10 @@ pub struct Statistics {
     // #[serde(deserialize_with = "deserialize_ignore_any")]
     pub ja4s: Rank<String>,
     // #[serde(deserialize_with = "deserialize_ignore_any")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub client_extensions: HashMap<TlsExtensionType, u128>,
     // #[serde(deserialize_with = "deserialize_ignore_any")]
+    #[serde(serialize_with = "ordered_map_value")]
     pub server_extensions: HashMap<TlsExtensionType, u128>,
 }
 
@@ -85,6 +87,7 @@ impl Statistics {
             dtls: 0,
             tls: 0,
             quic: 0,
+            sctp: 0,
             curves: HashMap::new(),
             client_curves: HashMap::new(),
             client_pk_curves: HashMap::new(),
@@ -102,7 +105,6 @@ impl Statistics {
             ja3c: Rank::new(toplistsize),
             ja4s: Rank::new(toplistsize),
             ja4c: Rank::new(toplistsize),
-            sctp: 0,
         }
     }
 

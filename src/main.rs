@@ -28,6 +28,7 @@ pub mod tls_handshake_types;
 pub mod tls_signature_hash_algorithms;
 pub mod util;
 pub mod version;
+mod tls_alert;
 
 use crate::version::PROGNAME;
 use crate::version::VERSION;
