@@ -171,10 +171,10 @@ impl Statistics {
 
     fn write_to_file(&self, file: File, path: &Path, compress: bool) -> std::io::Result<()> {
         let writer: Box<dyn Write> = if compress {
-            debug!("Dumping and compressing stats to {:?}", path);
+            debug!("Dumping and compressing stats to {path:?}");
             Box::new(GzEncoder::new(file, flate2::Compression::default()))
         } else {
-            debug!("Dumping stats to {:?}", path);
+            debug!("Dumping stats to {path:?}");
             Box::new(file)
         };
 

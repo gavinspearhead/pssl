@@ -3,6 +3,7 @@ use crate::tls_groups::TlsSupportedGroup::Known;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use strum_macros::{EnumIter, EnumString, FromRepr, IntoStaticStr};
+use crate::ssl_dtls::TlsSupportedGroup::Grease;
 
 #[derive(
     EnumIter,
@@ -130,12 +131,12 @@ impl<'de> Deserialize<'de> for TlsSupportedGroup {
         let s = Cow::<'de, str>::deserialize(deserializer)?;
 
         if s == "Grease" {
-            return Ok(TlsSupportedGroup::Grease);
+            return Ok(Grease);
         }
 
         // Try to parse as a known variant name
         if let Ok(value) = TlsSupportedGroupValue::try_from(s.as_ref()) {
-            return Ok(TlsSupportedGroup::Known(value));
+            return Ok(Known(value));
         }
 
         // Handle "Unknown (hex)" format

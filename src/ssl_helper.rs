@@ -38,7 +38,7 @@ where
         ))
     }
 }
-pub(crate) fn ssl_parse_slice_mut<T>(packet: &mut [u8], range: T) -> Result<&mut [u8], ParseError>
+pub(crate) fn ssl_parse_slice_mut<T>(packet: & mut[u8], range: T) -> Result<&mut [u8], ParseError>
 where
     T: RangeBounds<usize>,
 {

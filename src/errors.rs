@@ -24,6 +24,8 @@ pub(crate) enum ParseErrorType {
     Invalid_Parameter,
     Invalid_Domain_name,
     Invalid_TLS_Packet,
+    InvalidPacketIndex,
+    InvalidData,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,8 @@ impl ParseError {
             ParseErrorType::Invalid_Parameter => "Invalid Parameter",
             ParseErrorType::Invalid_Domain_name => "Invalid domain name",
             ParseErrorType::Invalid_Eth_Type => "Invalid Ethernet type",
+            ParseErrorType::InvalidPacketIndex => "Invalid packet index",
+            ParseErrorType::InvalidData => "Invalid packet data",
         };
         ParseError {
             error_type: err_t,

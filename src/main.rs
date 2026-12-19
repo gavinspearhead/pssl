@@ -28,7 +28,7 @@ pub mod tls_handshake_types;
 pub mod tls_signature_hash_algorithms;
 pub mod util;
 pub mod version;
-mod tls_alert;
+pub mod tls_alert;
 
 use crate::version::PROGNAME;
 use crate::version::VERSION;
@@ -37,7 +37,7 @@ use clap::Parser;
 use config::parse_config;
 use daemonize_me::{Daemon, Group, User};
 use futures::executor::block_on;
-use mysql_connection::Mysql_connection;
+use mysql_connection::MysqlConnection;
 use packet_info::PacketInfo;
 use parking_lot::Mutex;
 use pcap::{Activated, Active, Capture, Linktype};
@@ -53,20 +53,24 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use byteorder::{ByteOrder, NativeEndian};
 use strum_macros::{EnumIter, EnumString, FromRepr, IntoStaticStr};
-use tracing::{debug, error};
+use tracing::{debug, error, info};
 use tracing_rfc_5424::layer::Layer;
 use tracing_rfc_5424::transport::UnixSocket;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{filter, fmt, prelude::*, reload}; // Needed to get `with()`
 
-use crate::config::Config;
+use crate::config::{parse_hosts, Config};
+use crate::errors::ParseError;
+use crate::errors::ParseErrorType::{InvalidData, InvalidPacketIndex, Unknown_Protocol};
 use crate::http_server::listen;
 use crate::live_dump::Live_dump;
 use crate::mysql_connection::create_database;
 use crate::packet_info::PacketInfoList;
-use crate::packet_queue::Packet_Queue;
-use crate::ssl_packet::{parse_eth, parse_ipv4, parse_ipv6, TlsSupportedGroup};
+use crate::packet_queue::PacketQueue;
+use crate::ssl_helper::{ ssl_parse_slice_mut};
+use crate::ssl_packet::{parse_eth, parse_frame_data, parse_ipv4, parse_ipv6, TlsSupportedGroup};
 use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
 use crate::tls_cipher_suites::{TlsCipherSuite, TlsCipherSuiteValue};
@@ -89,13 +93,13 @@ use crate::util::{load_asn_database, read_public_suffix_file};
     Serialize,
     Deserialize,
 )]
-pub enum TLS_Protocol {
+pub enum TlsProtocol {
     TLS,
     DTLS,
     QUIC,
 }
 
-impl TLS_Protocol {
+impl TlsProtocol {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -108,7 +112,7 @@ struct Args {
     path: std::path::PathBuf,
 }
 
-fn packet_loop<T: Activated + 'static>(cap: &mut Capture<T>, packet_queue: &Packet_Queue) {
+fn packet_loop<T: Activated + 'static>(cap: &mut Capture<T>, packet_queue: &PacketQueue) {
     let link_type = cap.get_datalink();
     if link_type != Linktype::ETHERNET
         && link_type != Linktype(12)
@@ -142,8 +146,100 @@ fn packet_loop<T: Activated + 'static>(cap: &mut Capture<T>, packet_queue: &Pack
     }
 }
 
+
+pub(crate) fn parse_sll(
+    packet: &mut [u8],
+    packet_info: &mut PacketInfoList,
+    config: &Config,
+    ts: DateTime<Utc>,
+    statistics: &mut Statistics,
+    version: u8,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut offset = 0;
+    if version == 1 {
+        // let _packet_type = dns_read_u16(packet, offset)?;
+        offset += 2;
+        // let _ll_type = dns_read_u16(packet, offset)?;
+        offset += 2;
+        // let _ll_addr_ln = dns_read_u16(packet, offset)?;
+        offset += 2;
+        //  let _source = dns_read_u64(packet, offset)?;
+        offset += 8;
+    } else if version == 2 {
+        // let _packet_type = dns_read_u16(packet, offset)?;
+        offset += 2;
+        // let _mbz = dns_read_u16(packet, offset)?;
+        offset += 2;
+        // let _interface = dns_read_u32(packet, offset)?;
+        offset += 4;
+        // let _arphrd_type = dns_read_u16(packet, offset)?;
+        offset += 2;
+        //  let _packet_type = dns_read_u8(packet, offset)?;
+        offset += 1;
+        // let _ll_address_len = dns_read_u8(packet, offset)?;
+        offset += 1;
+        // let _ll_address = dns_read_u64(packet, offset)?;
+        offset += 8;
+    } else {
+        return Err(ParseError::new(InvalidData, "Invalid SLL version").into());
+    }
+    parse_frame_data(
+        ssl_parse_slice_mut(packet, offset..)?,
+        packet_info,
+        config,
+        ts,
+        statistics,
+    )
+}
+
+
+
+fn ssl_read_u32_host_byte_order(packet: &[u8], offset: usize) -> Result<u32, ParseError> {
+    packet
+        .get(offset..offset + 4)
+        .map(|r| NativeEndian::read_u32(r))
+        .ok_or_else(|| ParseError::new(InvalidPacketIndex, ""))
+}
+
+pub(crate) fn parse_bsd_loopback(
+    packet: &mut [u8],
+    packet_info: &mut PacketInfoList,
+    config: &Config,
+    ts: DateTime<Utc>,
+    statistics: &mut Statistics,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let protocol_type = ssl_read_u32_host_byte_order(packet, 0)?;
+
+    if protocol_type == 2 {
+        // IPv4
+        parse_ipv4(
+            ssl_parse_slice_mut(packet, 4..)?,
+            packet_info,
+            config,
+            ts,
+            statistics
+        )
+    } else if protocol_type == 24 || protocol_type == 28 || protocol_type == 30 {
+        // IPV6
+        parse_ipv6(
+            ssl_parse_slice_mut(packet, 4..)?,
+            packet_info,
+            config,
+            ts,
+            statistics
+        )
+    } else {
+        Err(ParseError::new(
+            Unknown_Protocol,
+            &format!("Unknown protocol type: {protocol_type}"),
+        )
+            .into())
+    }
+}
+
+
 fn parse_tls_packet(
-    packet_queue: &Packet_Queue,
+    packet_queue: &PacketQueue,
     stats: &Arc<Mutex<Statistics>>,
     config: &Config,
     packet_info_list: &mut PacketInfoList,
@@ -154,21 +250,53 @@ fn parse_tls_packet(
                 let result = if link_type == Linktype::ETHERNET {
                     parse_eth(&mut packet, packet_info_list, config, ts, &mut stats.lock())
                 } else if link_type == Linktype(12)
-                    || link_type == Linktype::RAW && link_type != Linktype(14)
+                    || link_type == Linktype::RAW || link_type == Linktype(14)
                 {
                     if packet.is_empty() {
-                        debug!("Empty packet for linktype {link_type:?}");
+                        debug!("Empty packet for link type {link_type:?}");
                         stats.lock().errors += 1;
                         return true;
                     }
                     let first_byte = packet[0];
-                    if first_byte >> 4 == 6 {
+                    let ip_version = first_byte >> 4;
+                    if ip_version == 6 {
                         parse_ipv6(&mut packet, packet_info_list, config, ts, &mut stats.lock())
-                    } else {
+                    } else if ip_version == 4{
                         parse_ipv4(&mut packet, packet_info_list, config, ts, &mut stats.lock())
+                    } else {
+                        debug!("Unsupported IP version {ip_version}");
+                        stats.lock().errors += 1;
+                        return true;
                     }
+
+                } else if link_type == Linktype::LINUX_SLL {
+                    parse_sll(
+                        &mut packet,
+                        packet_info_list,
+                        config,
+                        ts,
+                        &mut stats.lock(),
+                        1,
+                    )
+                } else if link_type == Linktype::LINUX_SLL2 {
+                    parse_sll(
+                        &mut packet,
+                        packet_info_list,
+                        config,
+                        ts,
+                        &mut stats.lock(),
+                        2,
+                    )
+                } else if link_type == Linktype::NULL || link_type == Linktype::LOOP {
+                    parse_bsd_loopback(
+                        &mut packet,
+                        packet_info_list,
+                        config,
+                        ts,
+                        &mut stats.lock()
+                    )
                 } else {
-                    debug!("Unsupported linktype {link_type:?}");
+                    debug!("Unsupported link type {link_type:?}");
                     Ok(())
                 };
                 if let Err(error) = result {
@@ -182,15 +310,15 @@ fn parse_tls_packet(
             }
         }
     } else {
-        sleep(Duration::from_millis(20));
+        sleep(Duration::from_millis(25));
     }
     true
 }
 
-const PACKET_LIST_TIMEOUT: i64 = 5;
+const PACKET_LIST_TIMEOUT: Duration =  Duration::from_secs( 5);
 
 fn poll(
-    packet_queue: &Packet_Queue,
+    packet_queue: &PacketQueue,
     config: &Config,
     _rx: mpsc::Receiver<String>,
     stats: &Arc<Mutex<Statistics>>,
@@ -201,10 +329,10 @@ fn poll(
     let asn_database = load_asn_database(config);
     let publicsuffixlist: publicsuffix::List = read_public_suffix_file(&config.public_suffix_file);
     let mut last_cleanup = Instant::now();
-    // Create the server (Rust style type name is usually `Live_dump`, keeping yours)
+    // Create the server
     let mut live_dump = Live_dump::new(&config.live_dump_host, config.live_dump_port)
         .unwrap_or_else(|_e| {
-            debug!("Cannot start live dump server");
+            error!("Cannot start live dump server");
             exit(1);
         });
 
@@ -216,7 +344,10 @@ fn poll(
             server.read_all();
         }
 
-        let _res = parse_tls_packet(packet_queue, stats, config, &mut packet_info);
+        let res = parse_tls_packet(packet_queue, stats, config, &mut packet_info);
+        if !res {
+            debug!("parse_tls_packet returned false");
+        }
         /*  if !packet_info.packets.is_empty() {
             debug!("parse_tls_packet returned {:?} packets", packet_info.packets );
         }*/
@@ -228,15 +359,15 @@ fn poll(
                 .iter()
                 .filter(|(_, v)| {
                     (v.tls_client.done && v.tls_server.done)
-                        || now.saturating_duration_since(v.q_timestamp)
-                            > Duration::from_secs(PACKET_LIST_TIMEOUT as u64)
+                        || now.saturating_duration_since(v.q_timestamp) >
+                            PACKET_LIST_TIMEOUT
                 })
                 .map(|(k, _)| *k)
                 .collect();
 
             // Then remove them and act on the removed records
             for k in to_remove {
-                debug!("Removing {:?} from packet_info", k);
+                debug!("Removing {k:?} from packet_info");
 
                 if let Some(mut p1) = packet_info.packets.remove(&k) {
                     update_stats(&mut stats.lock(), &p1);
@@ -247,8 +378,8 @@ fn poll(
                         server.write_all(&p1);
                     }
                 } else {
-                    debug!("Terminating poll()");
-                    return;
+                    debug!("Something went wrong removing {k:?} from packet_info");
+//                    return;
                 }
             }
         }
@@ -258,9 +389,9 @@ fn poll(
 fn update_stats(stats: &mut Statistics, packet_info: &PacketInfo) {
     // ... existing code ...
     match packet_info.tls_protocol {
-        TLS_Protocol::TLS => stats.tls += 1,
-        TLS_Protocol::QUIC => stats.quic += 1,
-        TLS_Protocol::DTLS => stats.dtls += 1,
+        TlsProtocol::TLS => stats.tls += 1,
+        TlsProtocol::QUIC => stats.quic += 1,
+        TlsProtocol::DTLS => stats.dtls += 1,
     }
     if packet_info.d_addr.is_ipv4() {
         stats.ipv4 += 1;
@@ -323,18 +454,21 @@ fn open_output_file(config: &Config) -> Option<File> {
                 .append(true)
                 .create(true)
                 .open(&config.output)
-                .expect("Cannot open file"),
+                .unwrap_or_else(|e| {
+                    error!("Cannot open file: {}", e);
+                    exit(1);
+                }),
         )
     } else {
         None
     }
 }
 
-fn connect_database(config: &Config) -> Option<Mysql_connection> {
+fn connect_database(config: &Config) -> Option<MysqlConnection> {
     if config.database.is_empty() {
         None
     } else {
-        Some(block_on(Mysql_connection::connect(
+        Some(block_on(MysqlConnection::connect(
             &config.dbhostname,
             &config.dbusername,
             &config.dbpassword,
@@ -349,7 +483,7 @@ fn is_valid_session(packet_info: &PacketInfo) -> bool {
         packet_info.tls_client.packet_count > 0 || packet_info.tls_server.packet_count > 0;
     let has_tls_data =
         packet_info.tls_server.version != 0 || !packet_info.tls_client.versions.is_empty();
-    debug!("has_packets: {has_packets} has_tls_data: {has_tls_data}");
+   // debug!("has_packets: {has_packets} has_tls_data: {has_tls_data}");
     if !has_packets || !has_tls_data {
         return false;
     }
@@ -360,7 +494,7 @@ fn export_session(
     packet_info: &PacketInfo,
     config: &Config,
     output_file: &mut Option<File>,
-    database_conn: &mut Option<Mysql_connection>,
+    database_conn: &mut Option<MysqlConnection>,
 ) {
     if !is_valid_session(packet_info) {
         return;
@@ -374,7 +508,9 @@ fn export_session(
         };
 
         if let Some(data) = content {
-            file.write_all(data.as_bytes()).expect("Write failed");
+            if let Err(e) = file.write_all(data.as_bytes()) {
+                error!("Write failed: {}", e);
+            }
         }
     }
     if !packet_info.tls_client.sni.is_empty() {
@@ -384,7 +520,6 @@ fn export_session(
     }
 
     if config.output == "-" {
-       // debug!("{packet_info}");
         println!("{packet_info}");
     }
 }
@@ -393,7 +528,7 @@ fn capture_from_file(
     config: &Config,
     pcap_path: &str,
     stats: &Arc<Mutex<Statistics>>,
-    packet_queue: &Packet_Queue,
+    packet_queue: &PacketQueue,
 ) {
     let (_pq_tx, pq_rx) = mpsc::channel();
     let (tcp_tx, _tcp_rx) = mpsc::channel();
@@ -412,7 +547,7 @@ fn capture_from_file(
                 });
                 handle_packet_loop.join().unwrap();
                 // we wait for the main threat to terminate; then cancel the tcp cleanup threat
-                let _ = tcp_tx.send(String::from_str("the end").unwrap());
+                let _ = tcp_tx.send(String::from("the end"));
                 handle_poll.join().unwrap();
             });
         }
@@ -426,7 +561,7 @@ fn capture_from_file(
 fn cleanup_task(config: &Config) {
     if !config.database.is_empty() {
         loop {
-            let x = block_on(Mysql_connection::connect(
+            let x = block_on(MysqlConnection::connect(
                 &config.dbhostname,
                 &config.dbusername,
                 &config.dbpassword,
@@ -434,7 +569,7 @@ fn cleanup_task(config: &Config) {
                 &config.dbname,
             ));
             x.clean_database(config);
-            sleep(Duration::from_secs(24 * 3600));
+            sleep(Duration::from_hours(24));
         }
     }
 }
@@ -454,14 +589,19 @@ fn stats_dump(config: &Config, statistics: &Arc<Mutex<Statistics>>) {
     }
 }
 
+#[inline]
 fn devnull() -> io::Result<File> {
     File::open("/dev/null")
 }
 
 fn terminate_loop(stats: &Arc<Mutex<Statistics>>, config: &Arc<Config>) {
-    let mut signals = Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM])
-        .expect("Failed to register signal handler");
-
+    let mut signals = match Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM]) {
+        Ok(s) => s,
+        Err(e) => {
+            error!("Failed to register signal handler: {e}");
+            exit(1);
+        }
+    };
     // We don't necessarily need a separate thread if the main thread
     // is just going to park anyway!
     debug!("Waiting for termination...");
@@ -481,7 +621,7 @@ fn terminate_loop(stats: &Arc<Mutex<Statistics>>, config: &Arc<Config>) {
 fn capture_from_interface(
     config: &Config,
     stats: &Arc<Mutex<Statistics>>,
-    packet_queue: &Packet_Queue,
+    packet_queue: &PacketQueue,
     mut cap_in: Vec<Capture<Active>>,
     start_time: DateTime<Utc>,
 ) {
@@ -499,7 +639,7 @@ fn capture_from_interface(
         let handle_stats_dump = s.spawn(|| stats_dump(config, stats));
         let handle_cleanup = s.spawn(|| cleanup_task(config));
         let mut handle_packet_loop = Vec::new();
-        for i in cap_in.iter_mut() {
+        for i in &mut cap_in {
             let h = s.spawn(|| {
                 if let Err(e) = i.filter(&config.filter, false) {
                     error!("Cannot apply filter {}: {e}", config.filter);
@@ -530,15 +670,18 @@ fn run(
     stats: &Arc<Mutex<Statistics>>,
     start_time: DateTime<Utc>,
 ) {
-    let packet_queue = Packet_Queue::new();
+    let packet_queue = PacketQueue::new();
     if !pcap_path.is_empty() {
         capture_from_file(config, pcap_path, stats, &packet_queue);
     } else if !config.interface.is_empty() {
         let Some(cap) = cap_in else {
             error!("Something wrong with the capture");
-            exit(-1);
+            exit(1);
         };
         capture_from_interface(config, stats, &packet_queue, cap, start_time);
+    } else {
+        error!("No capture method specified");
+        exit(1);
     }
 }
 
@@ -556,6 +699,7 @@ fn main() {
         .init();
 
     parse_config(&mut config, &mut pcap_path);
+    parse_hosts(&mut config);
 
     if config.debug {
         let _ = reload_handle.modify(|filter| *filter = filter::LevelFilter::DEBUG);
@@ -571,7 +715,7 @@ fn main() {
             {
                 Ok(f) => f,
                 Err(e) => {
-                    error!("Cannot create file {} {e}", config.log_file);
+                    error!("Cannot create log file {} {e}", config.log_file);
                     exit(1);
                 }
             };
@@ -583,12 +727,14 @@ fn main() {
     if config.syslog {
         let _ = reload_handle1.modify(|layers| {
             (*layers).push(
-                Layer::with_transport(UnixSocket::new("/var/run/systemd/journal/syslog").unwrap())
+                Layer::with_transport(UnixSocket::new("/var/run/systemd/journal/syslog").unwrap_or_else(|_| {
+                    error!("Cannot open syslog socket"); exit(1);
+                }))
                     .boxed(),
             );
         });
     }
-    debug!("Starting {PROGNAME} {VERSION}");
+    info!("Starting {PROGNAME} {VERSION}");
     if config.create_db {
         create_database(&config);
         exit(0);
@@ -597,23 +743,25 @@ fn main() {
         let mut cap_list = Vec::new();
         for interface in &config.interface {
             // do it here otherwise PCAP hangs on open if we do it after daemonizing
-            let a_cap = Capture::from_device(interface.as_str())
-                .unwrap()
-                .timeout(1000)
-                .promisc(config.promisc) // todo make a parameter
-                //                .immediate_mode(true) //seems to break on ubuntu?
-                .open();
-            match a_cap {
+            let a_cap = Capture::from_device(interface.as_str());
+            let opened_cap = match a_cap {
+                Ok(x)=> x.timeout(1000).promisc(config.promisc).open(),
+                Err(e) => {
+                    error!("Cannot open capture on interface '{interface}': {e}");
+                    exit(1);
+                }
+            };
+            match opened_cap {
                 Ok(x) => cap_list.push(x),
                 Err(e) => {
-                    error!("Cannot open capture on interface '{}' {e}", &interface);
+                    error!("Cannot open capture on interface '{interface}' {e}");
                 }
             }
         }
-        if !cap_list.is_empty() {
-            Some(cap_list)
-        } else {
+        if cap_list.is_empty() {
             None
+        } else {
+            Some(cap_list)
         }
     } else {
         None
@@ -646,11 +794,15 @@ fn main() {
         let daemon = Daemon::new()
             .pid_file(&config.pid_file, Some(false))
             .work_dir("/tmp")
-            .user(User::try_from(&config.uid).expect("Invalid user"))
-            .group(Group::try_from(&config.gid).expect("Invalid group"))
+            .user(User::try_from(&config.uid).unwrap_or_else(|e| {
+                error!("Invalid user {}: {e}", config.uid); exit (1)} ))
+            .group(Group::try_from(&config.gid).unwrap_or_else(|e| {
+                error!("Invalid group {}: {e}", config.gid); exit (1)} ))
             .umask(0o077)
-            .stdout(devnull().expect("Cannot open /dev/null"))
-            .stderr(devnull().expect("Cannot open /dev/null"));
+            .stdout(devnull().unwrap_or_else(|e| {
+                error!("Cannot open /dev/null: {e}"); exit(1);}))
+            .stderr(devnull().unwrap_or_else(|e| {
+                error!("Cannot open /dev/null: {e}"); exit(1);}));
 
         match daemon.start() {
             Ok(()) => {

@@ -1,9 +1,11 @@
+use std::net::{IpAddr, ToSocketAddrs};
 use crate::version::{AUTHOR, DESCRIPTION, PROGNAME, VERSION};
 use clap::{arg, value_parser, ArgAction, Command};
 use std::process::exit;
-use tracing::error;
+use tracing::{debug, error};
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
 pub struct Config {
     pub interface: Vec<String>,
     pub filter: String,
@@ -43,6 +45,9 @@ pub struct Config {
     pub tls: bool,
     pub quic: bool,
     pub dtls: bool,
+    pub ignore_hosts: Vec<String>,
+    pub ignore_addresses: Vec<IpAddr>,
+
 }
 
 impl Config {
@@ -86,11 +91,33 @@ impl Config {
             tls: true,
             quic: true,
             dtls: false,
+            ignore_hosts: Vec::new(),
+            ignore_addresses: Vec::new(),
         }
     }
     pub(crate) fn from_str(config_str: &str) -> Result<Config, serde_json::Error> {
         serde_json::from_str(config_str)
     }
+}
+
+pub fn parse_hosts(config: &mut Config) {
+    let mut ignore_addresses: Vec<IpAddr> = Vec::new();
+    for i in &config.ignore_hosts {
+        if let Ok(ip) = i.parse() {
+            ignore_addresses.push(ip);
+        } else {
+            let addresses = format!("{i}:0").to_socket_addrs();
+            if let Ok(addrs) = addresses {
+                for addr in addrs {
+                    ignore_addresses.push(addr.ip());
+                }
+            } else {
+                debug!("Error parsing address: {i}");
+            }
+    }
+    }
+    debug!("ignore_addresses {:?}", &ignore_addresses);
+    config.ignore_addresses = ignore_addresses;
 }
 
 pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
@@ -304,6 +331,12 @@ pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
             .long_help(
                 "DTLS Port numbers to listen on for packet capture, comma separated (default 443)",
             ))
+        .arg(
+                arg!(--ignore_hosts <HOSTS>)
+                    .required(false)
+                    .value_delimiter(',').num_args(1..).value_parser(value_parser!(String))
+                    .long_help("hosts to ignore (comma separated)")
+            )
         .get_matches();
     let empty_str = String::new();
     config
@@ -332,12 +365,9 @@ pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
         .get_one::<String>("listen")
         .unwrap_or(&config.http_server)
         .clone();
-    config.http_port = matches
-        .get_one::<String>("port")
-        .unwrap_or(&format!("{}", config.http_port))
-        // .clone()
-        .parse::<u16>()
-        .unwrap();
+    config.http_port = *matches
+        .get_one::<u16>("port")
+        .unwrap_or(&config.http_port);
     matches
         .get_one::<String>("path")
         .unwrap_or(&empty_str)
@@ -444,4 +474,5 @@ pub(crate) fn parse_config(config: &mut Config, pcap_path: &mut String) {
     if !dtls_ports.is_empty() {
         config.dtls_ports = dtls_ports;
     }
+
 }

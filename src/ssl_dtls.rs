@@ -13,11 +13,12 @@ use crate::statistics::Statistics;
 use crate::tls_cipher_suites::TlsCipherSuite;
 pub use crate::tls_groups::TlsSupportedGroup;
 use crate::tls_signature_hash_algorithms::TlsSignatureScheme;
-use crate::TLS_Protocol::DTLS;
+use crate::TlsProtocol::DTLS;
 use chrono::{DateTime, Utc};
 use std::error::Error;
 use std::net::IpAddr;
 use tracing::debug;
+use crate::tls_handshake_types::TlsHandshakeType;
 
 pub fn parse_dtls(
     packet: &mut [u8],
@@ -67,27 +68,28 @@ pub fn parse_dtls(
 
         //debug!("dtls {content_type}  {version:x} {epoch} {sequence_number} {length}");
         if content_type == 22 {
-            let handshake_type = ssl_read_u8(packet, offset)?;
+            let handshake_type_raw = ssl_read_u8(packet, offset)?;
+            let handshake_type = TlsHandshakeType::from_u8(handshake_type_raw);
             offset += 1;
             //debug!("dtls handshake type:{}", handshake_type);
             let data = ssl_parse_slice(packet, offset..)?;
-            if handshake_type == 1 {
+            if handshake_type == TlsHandshakeType::ClientHello {
                 parse_packet(data, packet_info, statistics, handshake_type, is_client)?;
-            } else if handshake_type == 2 {
+            } else if handshake_type == TlsHandshakeType::ServerHello {
                 parse_packet(data, packet_info, statistics, handshake_type, is_client)?;
-            } else if handshake_type == 3 {
+            } else if handshake_type == TlsHandshakeType::HelloVerifyRequest {
                 // hello verify request
-            } else if handshake_type == 4 {
+            } else if handshake_type == TlsHandshakeType::NewSessionTicket  {
                 // new session ticket
-            } else if handshake_type == 11 {
+            } else if handshake_type == TlsHandshakeType::Certificate {
                 // certificate
-            } else if handshake_type == 12 {
+            } else if handshake_type == TlsHandshakeType::ServerKeyExchange {
                 parse_packet(data, packet_info, statistics, handshake_type, is_client)?;
                 // server key exchange
-            } else if handshake_type == 16 {
+            } else if handshake_type == TlsHandshakeType::ClientKeyExchange {
                 parse_packet(data, packet_info, statistics, handshake_type, is_client)?;
                 // client key exchange
-            } else if handshake_type == 14 {
+            } else if handshake_type == TlsHandshakeType::ServerHelloDone {
                 // server handshake done
             }
         } else if content_type == 20 {
@@ -109,7 +111,7 @@ fn parse_packet(
     packet: &[u8],
     packet_info: &mut PacketInfo,
     statistics: &mut Statistics,
-    handshake_type: u8,
+    handshake_type: TlsHandshakeType,
     is_client: bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut offset = 0;
@@ -144,9 +146,9 @@ fn parse_packet(
         packet_info.tls_client.data_len += fragment_length;
 
         if (fragment_offset + fragment_length) >= length {
-            if handshake_type == 1 {
+            if handshake_type == TlsHandshakeType::ClientHello {
                 parse_dtls_client_hello(packet_info, statistics)?;
-            } else if handshake_type == 16 {
+            } else if handshake_type == TlsHandshakeType::ClientKeyExchange {
                 parse_dtls_client_keyexchange(packet_info)?;
             }
         }
@@ -156,9 +158,9 @@ fn parse_packet(
             .copy_from_slice(ssl_parse_slice(packet, offset..offset + fragment_length)?);
         packet_info.tls_server.data_len += fragment_length;
         if (fragment_offset + fragment_length) >= length {
-            if handshake_type == 2 {
+            if handshake_type ==  TlsHandshakeType::ServerHello {
                 parse_dtls_server_hello(packet_info, statistics)?;
-            } else if handshake_type == 12 {
+            } else if handshake_type == TlsHandshakeType::ServerKeyExchange {
                 parse_dtls_server_keyexchange(packet_info)?;
             }
         }

@@ -9,16 +9,17 @@ use crate::ssl_quic_frame_types::QuicFrameType;
 use crate::ssl_tls::parse_tls_handshake;
 use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
-use crate::TLS_Protocol;
-use aes::Aes128;
-use aes_gcm::aead::generic_array::GenericArray;
-use aes_gcm::{AeadInPlace, Aes128Gcm};
+use crate::TlsProtocol;
+use crypto_common::Block;
+use aes::{Aes128 };
+use aes_gcm::{AeadInOut, Aes128Gcm, Nonce};
 use chrono::{DateTime, Utc};
-use cipher::{BlockEncrypt, KeyInit};
+use cipher::{BlockCipherEncrypt,  KeyInit};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use std::error::Error;
 use std::net::IpAddr;
+use aes_gcm::aes::cipher::InOutBuf;
 
 const QUIC_V1_SALT: [u8; 20] = [
     0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad,
@@ -46,6 +47,7 @@ fn hkdf_expand_label(secret: &[u8], label: &str, length: u16) -> Result<Vec<u8>,
 }
 
 #[must_use]
+#[inline]
 pub fn calculate_initial_secret(salt: &[u8], cid: &[u8]) -> Vec<u8> {
     // HKDF-Extract returns (PseudoRandomKey, HkdfObj)
     // The PseudoRandomKey is our initial_secret.
@@ -65,6 +67,20 @@ fn derive_initial_secret(dcid: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Box<dyn Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn test_decrypt_quic_payload() {
+        let mut ciphertext =
+            hex::decode("0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")
+                .unwrap();
+        let len = decrypt_quic_payload(&[0; 16], &[0; 12], 0, &mut ciphertext, &[]).unwrap();
+        assert_eq!(len, 16);
+        assert_eq!(&ciphertext[..len], &[0; 16]);
+
+        let mut invalid_tag = [0; 16];
+        assert!(decrypt_quic_payload(&[0; 16], &[0; 12], 0, &mut invalid_tag, &[]).is_err());
+        assert!(decrypt_quic_payload(&[0; 16], &[0; 12], 0, &mut [0; 15], &[]).is_err());
+    }
+
     #[test]
     fn test_quic_initial_secret_derivation() {
         // This is the CID used in the RFC test vector
@@ -162,12 +178,18 @@ pub fn remove_header_protection(
     hp_key: &[u8; 16],
 ) -> Result<usize, Box<dyn Error>> {
     // Sample is always 16 bytes starting 4 bytes after PN start
-    let sample_offset = pn_offset + 4;
-    let sample = ssl_parse_slice(packet, sample_offset..sample_offset + 16)?;
+    let sample_offset = pn_offset
+        .checked_add(4)
+        .ok_or_else(|| ParseError::new(Invalid_TLS_Packet, "Sample offset overflow"))?;
+    let sample_end = sample_offset
+        .checked_add(16)
+        .ok_or_else(|| ParseError::new(Invalid_TLS_Packet, "Sample end offset overflow"))?;
+    let sample = ssl_parse_slice(packet, sample_offset..sample_end)?;
 
     // Encrypt sample with AES-ECB
-    let cipher = Aes128::new(GenericArray::from_slice(hp_key));
-    let mut block = GenericArray::clone_from_slice(sample);
+    let cipher = Aes128::new(hp_key.into());
+    let mut block = Block::<Aes128>::try_from(sample)
+        .map_err(|_| ParseError::new(Invalid_TLS_Packet, "QUIC HP sample size mismatch"))?;
     cipher.encrypt_block(&mut block);
 
     let mask = block.as_slice();
@@ -259,7 +281,8 @@ fn decrypt_quic_payload(
     }
 
     // debug!("payload: {:x?} {}", &ciphertext[0..4], ciphertext.len());
-    let cipher = Aes128Gcm::new(GenericArray::from_slice(aead_key));
+    let cipher = Aes128Gcm::new_from_slice(aead_key)
+        .map_err(|_| ParseError::new(Invalid_TLS_Packet, "QUIC key size mismatch"))?;
 
     // compute nonce = IV ⊕ packet_number
     let mut nonce_bytes = [0u8; 12];
@@ -276,12 +299,12 @@ fn decrypt_quic_payload(
         )
         .into());
     }
-    let nonce = GenericArray::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let tag_pos = ciphertext.len().saturating_sub(16);
     let (data, tag) = ciphertext.split_at_mut(tag_pos);
-    let tag = aes_gcm::Tag::from_slice(tag);
+    let tag = aes_gcm::Tag::from(<[u8; 16]>::try_from(&*tag)?);
     cipher
-        .decrypt_in_place_detached(nonce, aad, data, tag)
+        .decrypt_inout_detached(&nonce, aad, InOutBuf::from(data), &tag)
         .map_err(|_| ParseError::new(Invalid_TLS_Packet, "Decryption failed"))?;
     Ok(ciphertext.len().saturating_sub(16))
 }
@@ -372,7 +395,6 @@ fn parse_crypto_frame(
     mut crypto_offset: usize,
     is_client: bool,
     packet_info: &mut PacketInfo,
-    _frame_type: u64,
 ) -> Result<usize, Box<dyn Error>> {
     let start_offset = crypto_offset;
     // debug!("Crypto frame");
@@ -444,7 +466,7 @@ pub(crate) fn parse_quic(
                 packet_key.3,
                 packet_key.0,
                 packet_key.1,
-                TLS_Protocol::QUIC,
+                TlsProtocol::QUIC,
                 transport_protocol,
             )
         });
@@ -467,7 +489,7 @@ pub(crate) fn parse_quic(
     if version != 1 {
         return Err(ParseError::new(Invalid_TLS_Packet, &format!("Version = {version:x}")).into());
     }
-    let d_conn_id_len = ssl_read_u8(packet, offset + 5)? as usize;
+    let d_conn_id_len = usize::from(ssl_read_u8(packet, offset + 5)?);
     if d_conn_id_len > 20 {
         return Err(ParseError::new(
             Invalid_TLS_Packet,
@@ -525,7 +547,7 @@ pub(crate) fn parse_quic(
     }
     let mut payload_slice =
         ssl_parse_slice_mut(packet, offset..offset + len as usize - pn_len)?.to_vec();
-    let aad_slice = ssl_parse_slice_mut(packet, 0..offset)?;
+    let aad_slice = ssl_parse_slice(packet, 0..offset)?;
     let payload_size = decrypt_quic_payload(
         &p_key.key,
         &p_key.iv,
@@ -553,7 +575,6 @@ pub(crate) fn parse_quic(
                     crypto_offset,
                     is_client,
                     packet_info,
-                    frame_type_raw, // keep passing the original numeric value
                 )?;
             }
             QuicFrameType::Ack => {

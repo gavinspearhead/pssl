@@ -85,6 +85,7 @@ pub enum TlsExtensionTypeValue {
     SequenceNumberEncryptionAlgorithms = 60,
     RRC = 61,
     TlsFlags = 62,
+    DaneClientId = 63,
     NextProtocol = 0x3374,
     EchOuterExtensions = 64768,
     EncryptedClientHello = 65037,

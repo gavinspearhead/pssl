@@ -71,7 +71,7 @@ async fn get_uptime(start_time: web::Data<DateTime<Utc>>) -> impl Responder {
     let hours = uptime.num_hours() % 24;
     let minutes = uptime.num_minutes() % 60;
     let seconds = uptime.num_seconds() % 60;
-    let uptime_str = format!("{} days, {} hours, {} minutes, {} seconds", days, hours, minutes, seconds);
+    let uptime_str = format!("{days} days, {hours} hours, {minutes} minutes, {seconds} seconds");
     HttpResponse::Ok().json(uptime_str)
 }
 
@@ -104,7 +104,7 @@ pub(crate) async fn listen(stats: &Arc<Mutex<Statistics>>, config: &Config, star
         App::new()
             .app_data(web::Data::new(stats_clone.clone())) // Share statistics across handlers
             .app_data(web::Data::new(config_cloned.clone())) // Create new Data wrapper on each call
-            .app_data(web::Data::new(start_time.clone())) // Create new Data wrapper on each call
+            .app_data(web::Data::new(start_time)) // Create new Data wrapper on each call
             .route("/signatures", web::get().to(get_signature_algorithms))
             .route("/curves", web::get().to(get_curves))
             .route("/ciphers", web::get().to(get_possible_ciphers))

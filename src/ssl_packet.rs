@@ -14,6 +14,7 @@ pub use crate::tls_groups::TlsSupportedGroup;
 use chrono::{DateTime, Utc};
 use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use tracing::debug;
 
 const UDP_MIN_PACKET_LEN: usize = 8;
 const IPV4_MIN_PACKET_LEN: usize = 20;
@@ -33,14 +34,7 @@ fn parse_udp(
     }
     let sp = ssl_read_u16(packet, 0)?;
     let dp = ssl_read_u16(packet, 2)?;
-    //  let _len = ssl_read_u16(packet, 4)?;
-    // let _checksum = ssl_read_u16(packet, 6)?;
-    //    debug!( "UDP sp: {} dp:{} len:{} checksum:{:x}", sp, dp, len, checksum );
-    // packet_info.set_dest_port(dp);
-    ////packet_info.set_source_port(sp);
-    //    packet_info.set_data_len(u32::from(len) - 8);
 
-    // TODO need to handle DTLS
     if (config.quic_ports.contains(&dp) || config.quic_ports.contains(&sp)) && config.quic {
         let data = ssl_parse_slice_mut(packet, UDP_MIN_PACKET_LEN..)?;
         parse_quic(
@@ -97,7 +91,7 @@ fn parse_ip_data(
             dest_ip,
             statistics,
         )
-    } else if protocol == TransportProtocol::Udp.as_u8() {
+    } else if protocol == TransportProtocol::Udp.as_u8() && (config.dtls || config.quic) {
         //  UDP
         parse_udp(
             packet,
@@ -130,14 +124,19 @@ pub(crate) fn parse_ipv4(
         return Err(ParseError::new(Invalid_IP_Version, &format!("{:x}", &packet[0] >> 4)).into());
     }
     let ihl = ((u16::from(packet[0] & 0xf)) * 4) as usize;
-    let src = Ipv4Addr::from(<[u8; 4]>::try_from(&packet[12..16])?);
-    let dst = Ipv4Addr::from(<[u8; 4]>::try_from(&packet[16..20])?);
+    if ihl < 5 {
+        return Err(ParseError::new(Invalid_IPv4_Header, &format!("IHL {ihl}")).into())
+    }
+    let source_ip = IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&packet[12..16])?));
+    let dest_ip = IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&packet[16..20])?));
+   
+    if config.ignore_addresses.contains(&source_ip)  || config.ignore_addresses.contains(&dest_ip) {
+        debug!("Ignoring packet from {:?} to {:?}", source_ip, dest_ip);
+        return Ok(());
+    } 
     let len = ssl_read_u16(packet, 2)? as usize - ihl;
     let next_header = packet[9];
-    let dest_ip = IpAddr::V4(dst);
-    let source_ip = IpAddr::V4(src);
   //  debug!("{source_ip} -> {dest_ip} len: {len} ihl: {ihl} next_header: {next_header:x}");
-    //    packet_info.set_ip_len(len);
     parse_tunneling(
         &mut packet[ihl..ihl + len],
         next_header,
@@ -195,7 +194,6 @@ fn parse_tunneling(
 pub(crate) fn parse_ipv6(
     packet: &mut [u8],
     packet_info_list: &mut PacketInfoList,
-    //tcp_list: &Arc<Mutex<TCP_Connections>>,
     config: &Config,
     ts: DateTime<Utc>,
     statistics: &mut Statistics,
@@ -218,6 +216,10 @@ pub(crate) fn parse_ipv6(
     let source_ip = IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&packet[8..24])?));
     let dest_ip = IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&packet[24..40])?));
 
+    if config.ignore_addresses.contains(&source_ip)  || config.ignore_addresses.contains(&dest_ip) {
+        debug!("Ignoring packet from {:?} to {:?}", source_ip, dest_ip);
+        return Ok(());
+    }
     let next_header = packet[6];
     parse_tunneling(
         &mut packet[IPV6_MIN_PACKET_LEN..],
@@ -230,7 +232,50 @@ pub(crate) fn parse_ipv6(
         statistics,
     )
 }
+pub(crate) fn parse_frame_data(
+    packet: &mut [u8],
+    packet_info_list: &mut PacketInfoList,
+    config: &Config,
+    ts: DateTime<Utc>,
+    statistics: &mut Statistics
+) -> Result<(), Box<dyn Error>> {
+    let mut offset = 0;
+    let mut eth_type_field = ssl_read_u16(packet, offset)?;
+    offset += 2;
+    while eth_type_field == 0x8100
+        || eth_type_field == 0x88a8
+        || eth_type_field == 0x9100
+        || eth_type_field == 0x9200
+        || eth_type_field == 0x9300
+    {
+        // vlan
+        let tci = ssl_read_u16(packet, offset)?;
+        offset += 2;
+        eth_type_field = ssl_read_u16(packet, offset)?;
+        offset += 2;
+        //packet_info.add_vlan(tci & 0x0fff);
+    }
 
+    if eth_type_field == 0x0800 {
+        parse_ipv4(
+            ssl_parse_slice_mut(packet, offset..)?,
+            packet_info_list,
+            config,
+            ts,
+            statistics
+        )
+    } else if eth_type_field == 0x86dd {
+        parse_ipv6(
+            ssl_parse_slice_mut(packet, offset..)?,
+            packet_info_list,
+            config,
+            ts,
+            statistics
+        )
+    } else {
+        Err(ParseError::new(Invalid_IP_Version, &format!("IP Version {eth_type_field}")).into())
+    }
+}
 pub(crate) fn parse_eth(
     packet: &mut [u8],
     packet_info_list: &mut PacketInfoList,
@@ -238,33 +283,9 @@ pub(crate) fn parse_eth(
     ts: DateTime<Utc>,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
-    let mut offset = 12;
-    let mut eth_type_field = ssl_read_u16(packet, offset)?;
-    offset += 2;
-
-    if eth_type_field == 0x8100 {
-        offset += 2;
-        eth_type_field = ssl_read_u16(packet, offset)?;
-        offset += 2;
+    let offset = 12;
+    if packet.len() < 14 {
+        return Err(ParseError::new(Invalid_Eth_Type, &"Frame too small".to_string()).into())
     }
-
-    if eth_type_field == 0x0800 {
-        parse_ipv4(
-            &mut packet[offset..],
-            packet_info_list,
-            config,
-            ts,
-            statistics,
-        )
-    } else if eth_type_field == 0x86dd {
-        parse_ipv6(
-            &mut packet[offset..],
-            packet_info_list,
-            config,
-            ts,
-            statistics,
-        )
-    } else {
-        Err(ParseError::new(Invalid_Eth_Type, &format!("Ethertype {eth_type_field}")).into())
-    }
+    parse_frame_data(&mut packet[offset..], packet_info_list, config, ts, statistics)
 }

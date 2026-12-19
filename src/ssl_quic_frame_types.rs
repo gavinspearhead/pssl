@@ -29,10 +29,25 @@ pub enum QuicFrameType {
     ConnectionCloseTransport = 0x1c,
     ConnectionCloseApplication = 0x1d,
     HandshakeDone = 0x1e,
-
-    // RFC 9221 (extension): Datagram frames
+    ImmediateAck = 0x1f,
+// RFC 9221 (extension): Datagram frames
     Datagram = 0x30,
     DatagramWithLen = 0x31,
+    PathAck = 0x3e,
+    PathAckSum = 0x3f,
+    AckFrequency = 0xaf,
+    PathAbandon = 0x3e75,
+    PathStatusBackup = 0x3e76,
+    PathStatusAvailable  = 0x3e77,
+    PathNewConnectionId = 0x3e78,
+    PathRetireConnectionId = 0x3e79,
+    MaxPathId = 0x3e7a,
+    PathsBlocked = 0x3e7b,
+    PathCidsBlocked = 0x3e7c,
+
+
+
+
 }
 
 impl QuicFrameType {

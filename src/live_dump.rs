@@ -1,5 +1,5 @@
 use crate::packet_info::PacketInfo;
-use crate::TLS_Protocol;
+use crate::TlsProtocol;
 use core::fmt;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -157,7 +157,7 @@ impl Filter {
     fn matches(&self, packet_info: &PacketInfo) -> bool {
         match self.expr.0 {
             FilterFields::PROTOCOL => {
-                let Ok(prot) = TLS_Protocol::from_str(&self.expr.2.to_uppercase()) else {
+                let Ok(prot) = TlsProtocol::from_str(&self.expr.2.to_uppercase()) else {
                     return false;
                 };
                 if self.expr.1 == FilterOperator::EQUAL {
@@ -355,14 +355,14 @@ impl Live_dump {
                         debug!("New connection from {addr}");
                         socket
                             .set_nonblocking(true)
-                            .expect("set_nonblocking call failed");
+                            .unwrap_or_else(|_e| { error!("set_nonblocking call failed"); });
                         self.streams.push(Live_dump_session::new(socket));
                     }
                     Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                         return;
                     }
                     Err(e) => {
-                        error!("couldn't get client: {e:?}");
+                        error!("Couldn't get client: {e:?}");
                         return;
                     }
                 }

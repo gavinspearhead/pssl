@@ -40,7 +40,7 @@ fn parse_sni_extension(data: &[u8], tls_data: &mut TlsExtensionData) -> Result<(
             // Usually, we stop at the first host_name
             return Ok(());
         }
-        //debug!("Unknown SNI type: {}", sni_type);
+        //debug!("Unknown SNI type: {sni_type}");
         cursor += sni_len;
     }
 
@@ -509,6 +509,7 @@ pub(crate) fn parse_tls_handshake(
         offset += 4;
 
         match handshake_type {
+            TlsHandshakeType::HelloRequest => {}
             TlsHandshakeType::ClientHello => {
                 // debug!("client hello {source_ip} {dest_ip} {sp} {dp}");
                 parse_client_hello(
@@ -525,43 +526,74 @@ pub(crate) fn parse_tls_handshake(
                     statistics,
                 )?;
             }
-            TlsHandshakeType::CertificateStatus => {
-                /*   debug!(
-                    "Content Type: certificate status {source_ip} {dest_ip} {sp} {dp}",
-                    source_ip = packet_info.s_addr,
-                    dest_ip = packet_info.d_addr,
-                    sp = packet_info.sp,
-                    dp = packet_info.dp
-                );*/
-            }
-            TlsHandshakeType::Certificate => {
-                //debug!("certificate");
-            }
-            TlsHandshakeType::CertificateRequest => {
-                //   debug!("certificate request");
-            }
-            TlsHandshakeType::CertificateVerify => {
-                //   debug!("certificate verify");
-            }
-            TlsHandshakeType::Finished => {
-                //   debug!("finished");
-            }
-            TlsHandshakeType::KeyUpdate => {
-                // debug!("key update");
+            TlsHandshakeType::HelloVerifyRequest => {
+                // hello verify request
             }
             TlsHandshakeType::NewSessionTicket => {
                 // debug!("new session ticket");
             }
-            TlsHandshakeType::ServerHelloDone => {
-                // debug!("server hello done");
+            TlsHandshakeType::EndOfEarlyData => {}
+            TlsHandshakeType::HelloRetryRequest => {
+                // hello retry request
             }
-            TlsHandshakeType::ClientKeyExchange => {
-                // debug!("client key exchange");
+            TlsHandshakeType::EncryptedExtensions => {}
+            TlsHandshakeType::RequestConnectionID => {
+                // request connection id
+            }
+            TlsHandshakeType::NewConnectionId => {
+                // new connection id
+            }
+            TlsHandshakeType::Certificate => {
+                //debug!("certificate");
             }
             TlsHandshakeType::ServerKeyExchange => {
                 // key exchange // TLS 1.2 only
                 // debug!("Server key exchange");
                 parse_key_exchange(packet_info, ssl_parse_slice(packet, offset..offset + length)?, 0)?;
+            }
+            TlsHandshakeType::CertificateRequest => {
+                //   debug!("certificate request");
+            }
+            TlsHandshakeType::ServerHelloDone => {
+                // debug!("server hello done");
+            }
+            TlsHandshakeType::CertificateVerify => {
+                //   debug!("certificate verify");
+            }
+            TlsHandshakeType::ClientKeyExchange => {
+                // debug!("client key exchange");
+            }
+            TlsHandshakeType::ClientCertificateRequest => {
+                // client certificate request
+            }
+            TlsHandshakeType::Finished => {
+                //   debug!("finished");
+            }
+            TlsHandshakeType::CertificateUrl => {
+                // certificate url
+            }
+            TlsHandshakeType::CertificateStatus => {
+                /*   debug!(
+                    "Content Type: certificate status {source_ip} {dest_ip} {sp} {dp}",
+                    source_ip = packet_info.s_addr,
+                    dest_ip = packet_info.d_addr,
+                    sp = packet_info.sp, dp = packet_info.dp
+                );*/
+            }
+            TlsHandshakeType::SupplementalData => {
+                // supplemental data
+            }
+            TlsHandshakeType::KeyUpdate => {
+                // debug!("key update");
+            }
+            TlsHandshakeType::CompressedCertificate => {
+                // compressed certificate
+            }
+            TlsHandshakeType::EktKey => {
+                // ekt key
+            }
+            TlsHandshakeType::MessageHash => {
+                // message hash
             }
             TlsHandshakeType::Unknown(v) => {
                 return Err(

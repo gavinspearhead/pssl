@@ -1,5 +1,5 @@
-use std::fmt::Display;
 use serde::{Deserialize, Serialize};
+use std::fmt::Display;
 use strum_macros::{EnumIter, EnumString, FromRepr, IntoStaticStr};
 
 #[repr(u8)]
@@ -152,7 +152,9 @@ impl From<u8> for TlsAlertDescription {
             110 => TlsAlertDescription::Known(TlsAlertDescriptionValues::UnsupportedExtension),
             111 => TlsAlertDescription::Known(TlsAlertDescriptionValues::CertificateUnobtainable),
             112 => TlsAlertDescription::Known(TlsAlertDescriptionValues::UnrecognizedName),
-            113 => TlsAlertDescription::Known(TlsAlertDescriptionValues::BadCertificateStatusResponse),
+            113 => {
+                TlsAlertDescription::Known(TlsAlertDescriptionValues::BadCertificateStatusResponse)
+            }
             114 => TlsAlertDescription::Known(TlsAlertDescriptionValues::BadCertificateHashValue),
             115 => TlsAlertDescription::Known(TlsAlertDescriptionValues::UnknownPSKIdentity),
             116 => TlsAlertDescription::Known(TlsAlertDescriptionValues::CertificateRequired),

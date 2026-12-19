@@ -1,5 +1,5 @@
 use crate::ssl_helper::{filter_grease, is_grease, join_u16, join_u8, truncated_hash_hex};
-use crate::TLS_Protocol;
+use crate::TlsProtocol;
 use std::fmt::Write;
 
 /// Check if a byte is ASCII alphanumeric per JA4 rules
@@ -55,24 +55,24 @@ mod tests_alpns {
 
     #[test]
     fn test_ja4_normalize_alpn() {
-        assert_eq!(ja4_normalize_alpn(&[0xAB]), ("ab"));
-        assert_eq!(ja4_normalize_alpn(&[0xAB, 0xCD]), ("ad"));
-        assert_eq!(ja4_normalize_alpn(&[0x30, 0xAB]), ("3b"));
-        assert_eq!(ja4_normalize_alpn(&[0x30, 0x31, 0xAB, 0xCD]), ("3d"));
-        assert_eq!(ja4_normalize_alpn(&[0x30, 0xAB, 0xCD, 0x31]), ("01"));
-        assert_eq!(ja4_normalize_alpn(&[b'h', b'2']), ("h2"));
-        assert_eq!(ja4_normalize_alpn(&[b'h', b'.', b'2']), ("h2"));
-        assert_eq!(ja4_normalize_alpn(&[]), ("00"));
-        assert_eq!(ja4_normalize_alpn(&[b'h']), ("hh"));
+        assert_eq!(ja4_normalize_alpn(&[0xAB]), "ab");
+        assert_eq!(ja4_normalize_alpn(&[0xAB, 0xCD]), "ad");
+        assert_eq!(ja4_normalize_alpn(&[0x30, 0xAB]), "3b");
+        assert_eq!(ja4_normalize_alpn(&[0x30, 0x31, 0xAB, 0xCD]), "3d");
+        assert_eq!(ja4_normalize_alpn(&[0x30, 0xAB, 0xCD, 0x31]), "01");
+        assert_eq!(ja4_normalize_alpn(&[b'h', b'2']), "h2");
+        assert_eq!(ja4_normalize_alpn(&[b'h', b'.', b'2']), "h2");
+        assert_eq!(ja4_normalize_alpn(&[]), "00");
+        assert_eq!(ja4_normalize_alpn(&[b'h']), "hh");
         assert_eq!(
             ja4_normalize_alpn(&[0x68, 0x74, 0x74, 0x70, 0x2f, 0x31, 0x2e, 0x31]),
-            ("h1")
+            "h1"
         );
     }
 }
 #[must_use]
 pub fn compute_ja4_client_fingerprint(
-    protocol: TLS_Protocol,
+    protocol: TlsProtocol,
     ciphers: &[u16],
     exts: &[u16],
     version: u16,
@@ -82,9 +82,9 @@ pub fn compute_ja4_client_fingerprint(
 ) -> String {
     // Sort lists to normalize (per JA4 recommendation)
     let mut ja4_string = String::new();
-    ja4_string.push(if protocol == TLS_Protocol::TLS {
+    ja4_string.push(if protocol == TlsProtocol::TLS {
         't'
-    } else if protocol == TLS_Protocol::DTLS {
+    } else if protocol == TlsProtocol::DTLS {
         'd'
     } else {
         'q'
@@ -142,7 +142,7 @@ pub fn compute_ja4_client_fingerprint(
         .map(|v| format!("{v:04x}"))
         .collect::<Vec<_>>()
         .join(",");
-    let ext_hash = truncated_hash_hex(&format!("{}_{}", &ext_list_str, sig_list_str));
+    let ext_hash = truncated_hash_hex(&format!("{ext_list_str}_{sig_list_str}"));
     //debug!("JA4C {}", sig_list_str);
 
     ja4_string.push('_');
@@ -155,7 +155,7 @@ pub fn compute_ja4_client_fingerprint(
 
 #[must_use]
 pub fn compute_ja4_server_fingerprint(
-    protocol: TLS_Protocol,
+    protocol: TlsProtocol,
     cipher: u16,
     exts: &[u16],
     version: u16,
@@ -163,9 +163,9 @@ pub fn compute_ja4_server_fingerprint(
 ) -> String {
     // Sort lists to normalize (per JA4 recommendation)
     let mut ja4_string = String::new();
-    ja4_string.push(if protocol == TLS_Protocol::TLS {
+    ja4_string.push(if protocol == TlsProtocol::TLS {
         't'
-    } else if protocol == TLS_Protocol::DTLS {
+    } else if protocol == TlsProtocol::DTLS {
         'd'
     } else {
         'q'
@@ -231,9 +231,7 @@ pub fn compute_ja3_server_fingerprint(
     ext_list: &[u16],
 ) -> String {
     let ja3s_string = format!(
-        "{},{},{}",
-        server_hello_version,
-        cipher,
+        "{server_hello_version},{cipher},{}",
         join_u16(&filter_grease(ext_list)),
     );
     //debug!("JA3S: {}", ja3s_string);

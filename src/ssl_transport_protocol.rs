@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
-use strum_macros::{EnumIter, EnumString, FromRepr, IntoStaticStr};
 use crate::errors::ParseError;
 use crate::errors::ParseErrorType::Unknown_Protocol;
+use serde::{Deserialize, Serialize};
+use strum_macros::{EnumIter, EnumString, FromRepr, IntoStaticStr};
 
 #[derive(
     Debug,
@@ -17,14 +17,13 @@ use crate::errors::ParseErrorType::Unknown_Protocol;
     FromRepr,
     IntoStaticStr,
 )]
-
 #[repr(u8)]
 pub enum TransportProtocol {
     #[default]
-    Unknown=0,
-    Tcp=6,
-    Udp=17,
-    Sctp=132,
+    Unknown = 0,
+    Tcp = 6,
+    Udp = 17,
+    Sctp = 132,
 }
 
 impl TransportProtocol {

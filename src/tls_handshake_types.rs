@@ -5,18 +5,31 @@ use strum_macros::{EnumIter, EnumString};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, EnumIter, Serialize, Deserialize,Ord, PartialOrd, Hash)]
 #[repr(u16)]
 pub enum TlsHandshakeType {
+    HelloRequest = 0,
     ClientHello = 1,         // 1
-    ServerHello = 2,         // 2
+    ServerHello = 2, 
+    HelloVerifyRequest =3, 
     NewSessionTicket = 4,    // 4
+    EndOfEarlyData = 5,
+    HelloRetryRequest = 6,
+    EncryptedExtensions = 8,
+    RequestConnectionID = 9,
+    NewConnectionId= 10,
     Certificate = 11,        // 11
     ServerKeyExchange = 12,  // 12 (TLS 1.2)
     CertificateRequest = 13, // 13
     ServerHelloDone = 14,    // 14
     CertificateVerify = 15,  // 15
     ClientKeyExchange = 16,  // 16
-    Finished = 20,           // 20
+    ClientCertificateRequest = 17,
+    Finished = 20, // 20
+    CertificateUrl = 21,
     CertificateStatus = 22,  // 22
-    KeyUpdate = 24,          // 24
+    SupplementalData = 23,
+    KeyUpdate = 24, // 24
+    CompressedCertificate = 25,
+    EktKey = 26,
+    MessageHash = 254,
     Unknown(u8),
 }
 

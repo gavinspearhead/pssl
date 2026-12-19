@@ -1,11 +1,11 @@
 use crate::config::Config;
 use crate::errors::{ParseErrorType, ParseError};
-use crate::packet_info::{PacketInfo, PacketInfoList};
+use crate::packet_info::{PacketInfo, PacketInfoList, DEFAULT_PACKET_COUNT_LIMIT};
 use crate::ssl_helper::{ssl_parse_slice, ssl_read_u16, ssl_read_u32, ssl_read_u8};
 use crate::ssl_tls::parse_ssl;
 use crate::ssl_transport_protocol::TransportProtocol;
 use crate::statistics::Statistics;
-use crate::TLS_Protocol;
+use crate::TlsProtocol;
 use chrono::{DateTime, Utc};
 use std::collections::hash_map::Entry;
 use std::error::Error;
@@ -40,9 +40,8 @@ pub(crate) fn parse_tcp(
 
     let src_port = ssl_read_u16(packet, 0)?;
     let dst_port = ssl_read_u16(packet, 2)?;
-    let seq_nr = ssl_read_u32(packet, 4)?;
+    let seqnr = ssl_read_u32(packet, 4)?;
 
-//    debug!("{source_ip} {dest_ip} {src_port} {dst_port} {seq_nr}" );
     // Header length is the high 4 bits of byte 12, multiplied by 4
     let header_len = (ssl_read_u8(packet, 12)? >> 4) as usize * 4;
     if header_len < TCP_MIN_PACKET_LEN {
@@ -57,11 +56,8 @@ pub(crate) fn parse_tcp(
     }
 
     if packet.len() < header_len {
-        return Err(ParseError::new(
-            ParseErrorType::Invalid_TCP_Header,
-            "header length > packet length",
-        )
-        .into());
+        return Err(
+            ParseError::new( ParseErrorType::Invalid_TCP_Header, "header length > packet length") .into());
     }
     let flags = ssl_read_u8(packet, 13)?;
     if flags & SYN_FLAG != 0 {
@@ -69,7 +65,7 @@ pub(crate) fn parse_tcp(
             packet_info_list,
             config,
             ts,
-            seq_nr,
+            seqnr,
             src_port,
             dst_port,
             source_ip,
@@ -94,7 +90,7 @@ pub(crate) fn parse_tcp(
             if config.tls_ports.contains(&src_port) {
                 handle_server_data(
                     packet_info_list,
-                    seq_nr,
+                    seqnr,
                     data,
                     src_port,
                     dst_port,
@@ -105,7 +101,7 @@ pub(crate) fn parse_tcp(
             } else if config.tls_ports.contains(&dst_port) {
                 handle_client_data(
                     packet_info_list,
-                    seq_nr,
+                    seqnr,
                     data,
                     src_port,
                     dst_port,
@@ -130,21 +126,15 @@ fn handle_syn_packet(
     source_ip: &IpAddr,
     dest_ip: &IpAddr,
     ack_flag: bool,
-
 ) -> Result<(), Box<dyn Error>> {
-    //debug!( "setting started for ({source_ip},{dest_ip},{sp},{dp}) {ack_flag}  " );
     let (client_ip, server_ip, client_port, server_port, is_server_msg) =
         if config.tls_ports.contains(&dp) && !ack_flag {
-            //debug!("C->S");
             (source_ip, dest_ip, sp, dp, false)
         } else if config.tls_ports.contains(&sp) && ack_flag {
-           // debug!("S->C");
             (dest_ip, source_ip, dp, sp, true)
         } else {
-            //debug!("not TLS");
             return Ok(());
         };
-    //debug!("{client_ip} {server_ip} {client_port} {server_port} {is_server_msg} ");
     let packet_info = packet_info_list
         .packets
         .entry((*client_ip, *server_ip, client_port, server_port))
@@ -155,7 +145,7 @@ fn handle_syn_packet(
                 server_port,
                 *client_ip,
                 *server_ip,
-                TLS_Protocol::TLS,
+                TlsProtocol::TLS,
                 TransportProtocol::Tcp,
             )
         });
@@ -177,7 +167,6 @@ fn handle_fin_packet(
     dest_ip: &IpAddr,
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
-    //debug!("FIN or RESET packet {source_ip} {dest_ip} {sp} {dp}");
     let key = if config.tls_ports.contains(&sp) {
         (*dest_ip, *source_ip, dp, sp)
     } else {
@@ -185,21 +174,21 @@ fn handle_fin_packet(
     };
     if let Entry::Occupied(mut p) = packet_info_list.packets.entry(key) {
         let packet_data = p.get_mut();
-        //debug!( "setting done for ({source_ip},{dest_ip},{sp},{dp}) {:?}", packet_data );
         finalize_server(packet_data, statistics)?;
         finalize_client(packet_data, statistics)?;
     }
     Ok(())
 }
-
+const PACKET_COUNT_MAX_EXTRA: u32 = 10;
+const PACKET_COUNT_RETRY_INCREMENT: u32 = 3;
 fn finalize_client(p: &mut PacketInfo, statistics: &mut Statistics) -> Result<(), Box<dyn Error>> {
     if !p.tls_client.done && !p.tls_client.data.is_empty() {
         let rv = parse_ssl(true, p, statistics);
         if rv.is_err() {
-            if p.tls_client.packet_count_limit > 25 {
+            if p.tls_client.packet_count_limit >= DEFAULT_PACKET_COUNT_LIMIT + PACKET_COUNT_MAX_EXTRA {
                 return rv;
             }
-            p.tls_client.packet_count_limit += 3; // try to read 3 more packets
+            p.tls_client.packet_count_limit += PACKET_COUNT_RETRY_INCREMENT; // try to read 3 more packets
             return Ok(());
         }
 
@@ -214,13 +203,12 @@ fn finalize_client(p: &mut PacketInfo, statistics: &mut Statistics) -> Result<()
 
 fn finalize_server(p: &mut PacketInfo, statistics: &mut Statistics) -> Result<(), Box<dyn Error>> {
     if !p.tls_server.done && !p.tls_server.data.is_empty() {
-        //let server_data = p.tls_server.data.clone();
         let rv = parse_ssl(false, p, statistics);
         if rv.is_err() {
-            if p.tls_server.packet_count_limit > 25 {
+            if p.tls_server.packet_count_limit >= DEFAULT_PACKET_COUNT_LIMIT  + PACKET_COUNT_MAX_EXTRA {
                 return rv;
             }
-            p.tls_server.packet_count_limit += 3;
+            p.tls_server.packet_count_limit += PACKET_COUNT_RETRY_INCREMENT;
             return Ok(());
         }
         p.tls_server.data.clear();
@@ -253,7 +241,10 @@ fn handle_server_data(
 
     let offset = seqnr.wrapping_sub(initial_seqnr) as usize;
     if offset.saturating_add(data.len()) > MAX_TLS_STREAM_BYTES {
-        debug!("TLS packet too large: {} bytes", data.len());
+        debug!(
+            "TLS stream too large: offset={offset}, data_len={}, max={MAX_TLS_STREAM_BYTES}",
+            data.len(),
+        );
         return Ok(());
     }
 
@@ -283,34 +274,30 @@ fn handle_client_data(
     statistics: &mut Statistics,
 ) -> Result<(), Box<dyn Error>> {
     let key = (*source_ip, *dest_ip, sp, dp);
-    let mut entry = match packet_info_list.packets.entry(key) {
-        Entry::Occupied(e) => e,
-        Entry::Vacant(_) => return Ok(()),
+    let Some(entry) = packet_info_list.packets.get_mut(&key) else {
+        return Ok(());
     };
 
-    let v = entry.get_mut();
-    let client = &mut v.tls_client;
-
+    let client = &mut entry.tls_client;
     let Some(initial_seqnr) = client.initial_seqnr else {
         return Ok(());
     };
 
     let offset = seqnr.wrapping_sub(initial_seqnr) as usize;
-
     if offset.saturating_add(data.len()) > MAX_TLS_STREAM_BYTES {
         debug!("TLS packet too large: {} bytes", data.len());
         return Ok(());
     }
-    let client_data = &mut client.data;
+    let client_data_len = client.data.len() ;
     let end_index = offset + data.len();
-    if client_data.len() < end_index {
+    if client_data_len < end_index {
         client.data.resize(end_index, 0);
     }
     client.data[offset..end_index].copy_from_slice(data);
     client.packet_count += 1;
 
     if client.packet_count >= client.packet_count_limit {
-        return finalize_client(v, statistics);
+        return finalize_client(entry, statistics);
     }
 
     Ok(())

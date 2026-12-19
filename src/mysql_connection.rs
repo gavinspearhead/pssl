@@ -8,18 +8,18 @@ use crate::config::Config;
 use crate::packet_info::PacketInfo;
 
 #[derive(Debug, Clone)]
-pub(crate) struct Mysql_connection {
+pub(crate) struct MysqlConnection {
     pool: Pool<MySql>,
 }
 
-impl Mysql_connection {
+impl MysqlConnection {
     pub async fn connect(
         host: &str,
         user: &str,
         pass: &str,
         port: &u16,
         dbname: &str,
-    ) -> Mysql_connection {
+    ) -> MysqlConnection {
         let database_url = format!("mysql://{user}:{pass}@{host}:{port}/{dbname}");
         match MySqlPoolOptions::new()
             .max_connections(10)
@@ -28,7 +28,7 @@ impl Mysql_connection {
         {
             Ok(mysql_pool) => {
                 debug!("Connection to the database is successful!");
-                Mysql_connection { pool: mysql_pool }
+                MysqlConnection { pool: mysql_pool }
             }
             Err(err) => {
                 error!("Failed to connect to the database: {:?}", err);
@@ -47,14 +47,6 @@ impl Mysql_connection {
                 LAST_SEEN = GREATEST(LAST_SEEN, FROM_UNIXTIME(?)),
                 FIRST_SEEN = LEAST(FROM_UNIXTIME(?), FIRST_SEEN)
                 ";
-        /* debug!(
-            "{} {} {} {} {}",
-            i.d_addr.to_string(),
-            i.dp,
-            i.tls_client.sni,
-            i.tls_server.version,
-            i.tls_server.group.to_u16(),
-        );*/
 
         let q_res = block_on(
             sqlx::query(q)
@@ -206,7 +198,7 @@ impl Mysql_connection {
 
 pub(crate) fn create_database(config: &Config) {
     if !config.database.is_empty() {
-        let x = block_on(Mysql_connection::connect(
+        let x = block_on(MysqlConnection::connect(
             &config.dbhostname,
             &config.dbusername,
             &config.dbpassword,

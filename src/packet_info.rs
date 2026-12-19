@@ -3,7 +3,7 @@ use crate::ssl_transport_protocol::TransportProtocol;
 use crate::tls_cipher_suites::TlsCipherSuite;
 use crate::tls_signature_hash_algorithms::TlsSignatureScheme;
 use crate::util::find_domain;
-use crate::TLS_Protocol;
+use crate::TlsProtocol;
 use asn_db2::{Database, IpEntry};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,8 @@ use std::{
     net::{IpAddr, Ipv4Addr},
 };
 
+pub const DEFAULT_PACKET_COUNT_LIMIT: u32 = 25;
+
 #[derive(Debug, Clone, Default)]
 pub struct PacketInfoList {
     pub(crate) packets: HashMap<(IpAddr, IpAddr, u16, u16), PacketInfo>,
@@ -21,6 +23,7 @@ pub struct PacketInfoList {
 
 impl PacketInfoList {
     #[must_use]
+    #[inline]
     pub fn new() -> Self {
         Self::default()
     }
@@ -44,6 +47,7 @@ pub struct TLSClientData {
     pub(crate) done: bool,
 }
 
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TLSServerData {
     pub(crate) ja3s: String,
@@ -59,6 +63,7 @@ pub struct TLSServerData {
     pub(crate) data_len: usize,
     pub(crate) initial_seqnr: Option<u32>,
     pub(crate) packet_count: u32,
+   
     pub(crate) packet_count_limit: u32,
     pub(crate) asn: u32,
     pub(crate) domain: String,
@@ -75,30 +80,37 @@ pub struct PacketInfo {
     pub dp: u16, // destination port
     pub s_addr: IpAddr,
     pub d_addr: IpAddr,
-    pub tls_protocol: TLS_Protocol,
+    pub tls_protocol: TlsProtocol,
     pub transport_protocol: TransportProtocol,
     pub initial_client_secret: Vec<u8>,
     pub initial_server_secret: Vec<u8>,
     pub tls_client: TLSClientData,
     pub tls_server: TLSServerData,
+    pub vlan: Vec<u16>,
 }
+
+
 
 impl Default for PacketInfo {
     fn default() -> Self {
-        PacketInfo {
+        let mut p = PacketInfo {
             timestamp: Utc::now(),
             q_timestamp: Instant::now(),
             sp: 0,
             dp: 0,
             s_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             d_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            tls_protocol: TLS_Protocol::TLS,
+            tls_protocol: TlsProtocol::TLS,
             transport_protocol: TransportProtocol::Tcp,
             initial_client_secret: Vec::new(),
             initial_server_secret: Vec::new(),
             tls_client: TLSClientData::default(),
             tls_server: TLSServerData::default(),
-        }
+            vlan: Vec::new(),
+        };
+        p.tls_client.packet_count_limit = DEFAULT_PACKET_COUNT_LIMIT;
+        p.tls_server.packet_count_limit = DEFAULT_PACKET_COUNT_LIMIT;
+        p
     }
 }
 
@@ -110,7 +122,7 @@ impl PacketInfo {
         dp: u16, // destination port
         s_addr: IpAddr,
         d_addr: IpAddr,
-        tls_protocol: TLS_Protocol,
+        tls_protocol: TlsProtocol,
         transport_protocol: TransportProtocol,
     ) -> Self {
         PacketInfo {
@@ -237,7 +249,7 @@ impl PacketInfo {
         }
 
         fn join_str(v: &[String]) -> String {
-            v.iter().map(std::string::String::as_str).collect::<Vec<_>>().join("-")
+            v.iter().map(String::as_str).collect::<Vec<_>>().join("-")
         }
 
         let timestamp = self.timestamp.to_rfc3339();
@@ -319,6 +331,9 @@ impl PacketInfo {
         }
     }
 
+    pub fn add_vlan(&mut self, vlan: u16) {
+        self.vlan.push(vlan);
+    }
     pub fn update_public_suffix(&mut self, publicsuffixlist: &publicsuffix::List) {
         if !self.tls_client.sni.is_empty() {
             self.tls_server.domain = find_domain(publicsuffixlist, &self.tls_client.sni);
